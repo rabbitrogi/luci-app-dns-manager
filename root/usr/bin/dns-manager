@@ -1,0 +1,32 @@
+#!/bin/sh
+
+usage() {
+	echo "Usage: dns-manager <command>"
+	echo ""
+	echo "Commands:"
+	echo "  check             verify that no path leads to the WAN-assigned DNS servers"
+	echo "  check --no-live   same, without the live lookups"
+	echo "  setup            apply the whole setup (safe to repeat)"
+	echo "  update           download the chinalist and regenerate the forwarding rules"
+	echo "  rules            regenerate the forwarding rules from the cached chinalist"
+	echo "  local-names      resync LAN host names into AdGuardHome"
+	echo "  warmup           warm the DNS cache now"
+	echo "  extract [N]      refresh the warmup list from the AdGuardHome query log"
+	exit 1
+}
+
+case "$1" in
+	check)
+		DM_LIVE=1
+		[ "${2:-}" != --no-live ] || DM_LIVE=0
+		export DM_LIVE
+		exec /usr/share/dns-manager/check.sh --text
+		;;
+	setup) exec /usr/share/dns-manager/setup.sh all ;;
+	update) exec /usr/share/dns-manager/generate-rules.sh ;;
+	rules) SKIP_DOWNLOAD=1 exec /usr/share/dns-manager/generate-rules.sh ;;
+	local-names) DM_FORCE=1 exec /usr/share/dns-manager/local-names.sh ;;
+	warmup) exec /usr/bin/dns-warmup.sh ;;
+	extract) shift; exec /usr/bin/dns-extract-top.sh "${1:-}" ;;
+	*) usage ;;
+esac

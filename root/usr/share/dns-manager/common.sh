@@ -1,0 +1,401 @@
+#!/bin/sh
+
+PATH="/usr/sbin:/usr/bin:/sbin:/bin"
+
+DM_DIR="/etc/dns-manager"
+DM_LIB="/usr/share/dns-manager"
+DM_RUN="/tmp/dns-manager"
+DM_BASE_LIST="$DM_DIR/chinalist.txt"
+DM_CUSTOM_FILE="$DM_DIR/custom-chinalist.txt"
+DM_TOP_FILE="/etc/dns-warmup/top-domains.txt"
+DM_RULES_FILE="/etc/dnscrypt-proxy2/forwarding-rules.txt"
+DM_DNCRYPT_CONF="/etc/dnscrypt-proxy2/dnscrypt-proxy.toml"
+DM_DNCRYPT_BIN="/usr/sbin/dnscrypt-proxy"
+DM_DNCRYPT_INIT="/etc/init.d/dnscrypt-proxy"
+DM_AGH_BIN="/usr/bin/AdGuardHome"
+DM_AGH_INIT="/etc/init.d/adguardhome"
+DM_CRED_FILE="$DM_DIR/agh.password"
+DM_DEFAULT_CHINA_DNS="223.5.5.5:53, 223.6.6.6:53"
+DM_DEFAULT_URL="https://raw.githubusercontent.com/pexcn/daily/gh-pages/chinalist/chinalist.txt"
+DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
+DM_NAMES_BEGIN="# dns-manager:local-names begin"
+DM_NAMES_END="# dns-manager:local-names end"
+DM_SELFTEST_STAMP="sdns://AAAAAAAAAAAACzEyNy4wLjAuMTo5"
+
+DM_CHINA_DNS=""
+DM_DNS=""
+DM_DNS_ERROR=""
+DM_URL=""
+DM_MIN_DOMAINS=10000
+DM_TOP_COUNT=300
+DM_WARMUP_BATCH=20
+DM_WARMUP_ENABLED=1
+DM_LOCAL_NAMES=1
+DM_VALID_COUNT=0
+DM_INVALID_COUNT=0
+DM_TMP=""
+AGH_USER="admin"
+AGH_PASS=""
+AGH_PORT="3000"
+AGH_HTTP="000"
+RES_HOST=""
+RES_PORT=53
+
+DM_AWK_DOMAIN='
+function valid_domain(d,    n, i, l) {
+	if (d == "" || length(d) > 253) return 0
+	n = split(d, p, /\./)
+	for (i = 1; i <= n; i++) {
+		l = p[i]
+		if (l == "" || length(l) > 63) return 0
+		if (l ~ /^-/ || l ~ /[^a-z0-9_-]/) return 0
+	}
+	return 1
+}'
+
+dm_say() { printf '%s\n' "$*"; }
+dm_warn() { printf 'Warning: %s\n' "$*" >&2; }
+dm_err() { printf 'Error: %s\n' "$*" >&2; }
+dm_die() { dm_err "$*"; exit 1; }
+
+dm_uint() {
+	case "$1" in ''|*[!0-9]*) printf '%s\n' "$2"; return ;; esac
+	if [ "$1" -gt "$3" ]; then printf '%s\n' "$2"; else printf '%s\n' "$1"; fi
+}
+
+dm_get() {
+	local v
+	v=$(uci -q get "dns-manager.main.$1")
+	printf '%s\n' "${v:-$2}"
+}
+
+dm_config() {
+	DM_CHINA_DNS=$(dm_get china_dns "$DM_DEFAULT_CHINA_DNS")
+	DM_URL=$(dm_get chinalist_url "$DM_DEFAULT_URL")
+	DM_MIN_DOMAINS=$(dm_uint "$(dm_get min_domains 10000)" 10000 100000000)
+	DM_TOP_COUNT=$(dm_uint "$(dm_get top_domains_count 300)" 300 5000)
+	DM_WARMUP_BATCH=$(dm_uint "$(dm_get warmup_batch 20)" 20 500)
+	DM_WARMUP_ENABLED=$(dm_get warmup_enabled 1)
+	DM_LOCAL_NAMES=$(dm_get local_names 1)
+}
+
+dm_dhcp_sections() {
+	uci -q show dhcp | sed -n "s/^dhcp\.\([A-Za-z0-9_]*\)=$1$/\1/p"
+}
+
+dm_dhcp_options() {
+	uci -q show "dhcp.$1.dhcp_option" | sed -e "s/^dhcp\.[^.]*\.dhcp_option=//" -e "s/'//g"
+}
+
+dm_interface_ips() {
+	local status
+	status=$(ubus call "network.interface.$1" status 2>/dev/null)
+	[ -n "$status" ] || return 0
+	printf '%s' "$status" | ucode -e '
+		import { readfile } from "fs";
+		let d = json(readfile("/dev/stdin"));
+		let addrs = d["ipv4-address"] ?? [];
+		for (a in addrs) print(a.address, "\n");
+	'
+}
+
+dm_valid_domain() {
+	local d="$1" label rest
+	case "$d" in ''|.*|*.|*..*) return 1 ;; esac
+	[ "${#d}" -le 253 ] || return 1
+	rest="$d"
+	while [ -n "$rest" ]; do
+		label="${rest%%.*}"
+		if [ "$label" = "$rest" ]; then rest=""; else rest="${rest#*.}"; fi
+		case "$label" in ''|-*|*[!a-zA-Z0-9_-]*) return 1 ;; esac
+		[ "${#label}" -le 63 ] || return 1
+	done
+	return 0
+}
+
+dm_valid_label() {
+	case "$1" in ''|-*|*.*|*[!a-zA-Z0-9_-]*) return 1 ;; esac
+	[ "${#1}" -le 63 ]
+}
+
+dm_clean_list() {
+	awk -v reject="${3:-/dev/null}" -v badfile="$2.bad" "$DM_AWK_DOMAIN"'
+		{
+			line = $0
+			sub(/\r$/, "", line)
+			gsub(/^[ \t]+|[ \t]+$/, "", line)
+			if (line == "" || line ~ /^#/) next
+			line = tolower(line)
+			if (valid_domain(line)) print line
+			else { bad++; print $0 > reject }
+		}
+		END { print bad + 0 > badfile }' "$1" > "$2"
+	DM_VALID_COUNT=$(wc -l < "$2")
+	DM_INVALID_COUNT=$(cat "$2.bad" 2>/dev/null || echo 0)
+}
+
+dm_valid_ipv4() {
+	local IFS=. n
+	case "$1" in ''|*[!0-9.]*) return 1 ;; esac
+	set -- $1
+	[ $# -eq 4 ] || return 1
+	for n in "$@"; do
+		case "$n" in ''|*[!0-9]*) return 1 ;; esac
+		[ "${#n}" -le 3 ] && [ "$n" -le 255 ] || return 1
+	done
+	return 0
+}
+
+dm_valid_ipv6() {
+	case "$1" in ''|*[!0-9A-Fa-f:.]*) return 1 ;; esac
+	case "$1" in *:*) return 0 ;; esac
+	return 1
+}
+
+dm_parse_resolver() {
+	local host rest
+	RES_HOST=""
+	RES_PORT=53
+	case "$1" in
+	\[*)
+		host="${1#\[}"
+		host="${host%%\]*}"
+		rest="${1#*\]}"
+		case "$rest" in '') ;; :*) RES_PORT="${rest#:}" ;; *) return 1 ;; esac
+		dm_valid_ipv6 "$host" || return 1
+		RES_HOST="[$host]"
+		;;
+		*)
+			host="${1%%:*}"
+			rest="${1#*:}"
+			RES_PORT=53
+			if [ "$host" = "$1" ]; then
+				dm_valid_ipv4 "$host" || return 1
+				RES_HOST="$host"
+			elif dm_valid_ipv4 "$host"; then
+				RES_HOST="$host"
+				RES_PORT="$rest"
+			else
+				dm_valid_ipv6 "$1" || return 1
+				RES_HOST="[$1]"
+			fi
+			;;
+	esac
+	[ -n "$RES_PORT" ] || return 1
+	case "$RES_PORT" in ''|*[!0-9]*) return 1 ;; esac
+	[ "$RES_PORT" -ge 1 ] && [ "$RES_PORT" -le 65535 ] || return 1
+	return 0
+}
+
+dm_normalize_dns() {
+	local rest="$1" item
+	DM_DNS=""
+	DM_DNS_ERROR=""
+	while [ -n "$rest" ]; do
+		item="${rest%%,*}"
+		if [ "$item" = "$rest" ]; then rest=""; else rest="${rest#*,}"; fi
+		item=$(printf '%s' "$item" | tr -d ' \t')
+		[ -n "$item" ] || continue
+		if ! dm_parse_resolver "$item"; then
+			DM_DNS_ERROR="invalid resolver '$item' in china_dns (expected IP[:port])"
+			return 1
+		fi
+		DM_DNS="$DM_DNS${DM_DNS:+, }$RES_HOST:$RES_PORT"
+	done
+	[ -n "$DM_DNS" ] || { DM_DNS_ERROR="china_dns is empty"; return 1; }
+	return 0
+}
+
+dm_lock_run() {
+	local name="$1" dir owner rc
+	shift
+	mkdir -p "$DM_RUN"
+	dir="$DM_RUN/lock-$name"
+	while ! mkdir "$dir" 2>/dev/null; do
+		owner=$(cat "$dir/pid" 2>/dev/null)
+		if [ -n "$owner" ] && kill -0 "$owner" 2>/dev/null; then
+			dm_err "another dns-manager '$name' operation is already running; try again in a moment"
+			return 75
+		fi
+		rm -rf "$dir"
+	done
+	echo "$$" > "$dir/pid"
+	"$@"
+	rc=$?
+	rm -rf "$dir"
+	return $rc
+}
+
+dm_tmpdir() {
+	mkdir -p "$DM_RUN"
+	DM_TMP=$(mktemp -d "$DM_RUN/tmp.XXXXXX") || return 1
+	trap 'rm -rf "$DM_TMP"' EXIT
+	trap 'exit 1' HUP INT TERM
+	return 0
+}
+
+dm_running() { /etc/init.d/"$1" running >/dev/null 2>&1; }
+
+dm_wait_running() {
+	local i=0
+	while [ "$i" -lt "${2:-10}" ]; do
+		dm_running "$1" && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+dm_port_free() { ! netstat -tln 2>/dev/null | grep -q ":$1 "; }
+
+dm_free_port() {
+	local p="$1"
+	while [ "$p" -le $(($1 + 20)) ]; do
+		dm_port_free "$p" && { printf '%s\n' "$p"; return 0; }
+		p=$((p + 1))
+	done
+	return 1
+}
+
+dm_install_file() {
+	cat "$1" > "$2.tmp.$$" && chmod 0644 "$2.tmp.$$" && mv "$2.tmp.$$" "$2"
+}
+
+dm_agh_conf() {
+	local conf
+	conf=$(uci -q get adguardhome.config.config_file) || conf=$(uci -q get adguardhome.config.config) || conf=/etc/adguardhome.yaml
+	printf '%s\n' "$conf"
+}
+
+dm_agh_user() { uci -q get adguardhome.config.user || printf 'adguardhome\n'; }
+dm_agh_group() { uci -q get adguardhome.config.group || printf 'adguardhome\n'; }
+
+dm_agh_port() {
+	local conf port
+	conf=$(dm_agh_conf)
+	port=$(awk '$1 == "address:" && inhttp { print $2; exit } /^http:/ { inhttp = 1 }' "$conf" 2>/dev/null)
+	port="${port##*:}"
+	printf '%s\n' "${port:-3000}"
+}
+
+dm_agh_creds() {
+	AGH_USER="admin"
+	AGH_PASS=""
+	[ -s "$DM_CRED_FILE" ] || return 1
+	{
+		read -r AGH_USER
+		read -r AGH_PASS
+	} < "$DM_CRED_FILE"
+	[ -n "$AGH_USER" ] && [ -n "$AGH_PASS" ]
+}
+
+dm_agh_store_creds() {
+	local tmp="$DM_CRED_FILE.tmp.$$"
+	( umask 077; printf '%s\n%s\n' "$1" "$2" > "$tmp" ) && mv "$tmp" "$DM_CRED_FILE"
+	chmod 0600 "$DM_CRED_FILE"
+}
+
+dm_agh_api() {
+	local timeout="${4:-20}"
+	AGH_HTTP="000"
+	[ -n "$DM_TMP" ] || return 1
+	if [ -n "${3:-}" ]; then
+		AGH_HTTP=$(curl -s -m "$timeout" -o "$DM_TMP/agh.body" -w '%{http_code}' -u "$AGH_USER:$AGH_PASS" \
+			-X "$1" -H 'Content-Type: application/json' -d @"$3" "http://127.0.0.1:$AGH_PORT$2")
+	else
+		AGH_HTTP=$(curl -s -m "$timeout" -o "$DM_TMP/agh.body" -w '%{http_code}' -u "$AGH_USER:$AGH_PASS" \
+			-X "$1" -H 'Content-Type: application/json' "http://127.0.0.1:$AGH_PORT$2")
+	fi
+	[ "$AGH_HTTP" != 000 ] || return 1
+	case "$AGH_HTTP" in 2*) return 0 ;; esac
+	return 1
+}
+
+dm_agh_login_ok() {
+	[ -n "$AGH_PASS" ] || return 1
+	[ "$(curl -s -m 5 -o /dev/null -w '%{http_code}' -u "$AGH_USER:$AGH_PASS" "http://127.0.0.1:$AGH_PORT/control/status")" = 200 ]
+}
+
+dm_wait_http() {
+	local i=0
+	while [ "$i" -lt "${2:-30}" ]; do
+		[ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' "http://127.0.0.1:$1/")" != 000 ] && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
+}
+
+dm_agh_wait_api() { dm_wait_http "$AGH_PORT" "${1:-30}"; }
+
+dm_random_password() {
+	local pw="" i=0
+	while [ "${#pw}" -lt 12 ] && [ "$i" -lt 10 ]; do
+		pw=$(tr -dc 'A-Za-z0-9' < /dev/urandom 2>/dev/null | head -c 16)
+		i=$((i + 1))
+	done
+	printf '%s\n' "$pw"
+}
+
+dm_agh_temp_configure() {
+	local wport pid
+	[ -n "$DM_TMP" ] || return 1
+	wport=$(dm_free_port 39482) || return 1
+	mkdir -p "$6"
+	"$DM_AGH_BIN" -c "$6/AdGuardHome.yaml" -w "$6" --web-addr 127.0.0.1:$wport --no-check-update >/dev/null 2>&1 &
+	pid=$!
+	dm_wait_http "$wport" 30 || { kill "$pid" 2>/dev/null; dm_err "AdGuardHome setup instance did not start"; return 1; }
+	dm_json_configure "$1" "$2" "$3" "$4" "$5" > "$DM_TMP/configure.json"
+	AGH_HTTP=$(curl -s -m 30 -o "$DM_TMP/configure.out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+		-d @"$DM_TMP/configure.json" "http://127.0.0.1:$wport/control/install/configure")
+	kill "$pid" 2>/dev/null
+	wait "$pid" 2>/dev/null
+	[ "$AGH_HTTP" = 200 ] && [ -s "$6/AdGuardHome.yaml" ] && return 0
+	dm_err "AdGuardHome install/configure failed (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/configure.out" | tr -d '\n')"
+	return 1
+}
+
+dm_agh_set_password() {
+	local pass="$1" conf hash line webport dnsport
+	conf=$(dm_agh_conf)
+	[ -s "$conf" ] || { dm_err "$conf not found"; return 1; }
+	[ -n "$DM_TMP" ] || dm_tmpdir || return 1
+	webport=$(dm_free_port 39484) || return 1
+	dnsport=$(dm_free_port 39586) || return 1
+	rm -rf "$DM_TMP/agh-hash"
+	hash=$(dm_agh_temp_configure "$pass" 127.0.0.1 "$webport" 127.0.0.1 "$dnsport" "$DM_TMP/agh-hash" 2>/dev/null && awk '$1 == "password:" { print $2; exit }' "$DM_TMP/agh-hash/AdGuardHome.yaml")
+	[ -n "$hash" ] || { dm_err "could not generate a password hash"; return 1; }
+	line=$(grep -nE "^[[:space:]]*password:" "$conf" | head -1 | cut -d: -f1)
+	[ -n "$line" ] || { dm_err "no password entry in $conf"; return 1; }
+	sed -i "${line}s|^\([[:space:]]*password:\).*|\1 $hash|" "$conf"
+	chown "$(dm_agh_user):$(dm_agh_group)" "$conf"
+	chmod 0600 "$conf"
+	dm_agh_store_creds admin "$pass"
+	AGH_PASS="$pass"
+	"$DM_AGH_INIT" restart >/dev/null 2>&1
+	dm_wait_running adguardhome 20 || { dm_err "AdGuardHome did not restart"; return 1; }
+	dm_agh_wait_api 30 || return 1
+	dm_agh_login_ok
+}
+
+dm_json_configure() {
+	printf '%s\n%s\n%s\n%s\n%s\n' "$1" "$2" "$3" "$4" "$5" | ucode -e '
+		import { readfile } from "fs";
+		let l = split(rtrim(readfile("/dev/stdin")), "\n");
+		print(sprintf("%J", { web: { ip: l[1], port: +l[2] }, dns: { ip: l[3], port: +l[4] }, username: "admin", password: l[0] }));
+	'
+}
+
+dm_agh_invariants_ok() {
+	ucode -D upstream="$DM_AGH_UPSTREAM" -e '
+		import { readfile } from "fs";
+		let d = json(readfile("/dev/stdin"));
+		let bad = [];
+		let general = filter(d.upstream_dns ?? [], (u) => index(u, "[/") != 0);
+		if (length(general) != 1 || general[0] != upstream) push(bad, "general upstreams are " + sprintf("%J", general));
+		if (length(d.fallback_dns ?? []) > 0) push(bad, "fallback_dns is " + sprintf("%J", d.fallback_dns));
+		if (d.use_private_ptr_resolvers) push(bad, "use_private_ptr_resolvers is true");
+		for (b in bad) print(b, "\n");
+		exit(length(bad) ? 1 : 0);
+	'
+}

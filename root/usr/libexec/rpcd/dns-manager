@@ -1,11 +1,22 @@
 #!/bin/sh
 
 . /usr/share/libubox/jshn.sh
-. /lib/functions.sh
+. /usr/share/dns-manager/common.sh
 
-RULES_FILE="/etc/dnscrypt-proxy2/forwarding-rules.txt"
-CUSTOM_FILE="/etc/dns-manager/custom-chinalist.txt"
-TOP_FILE="/etc/dns-warmup/top-domains.txt"
+count_lines() {
+	if [ -f "$1" ]; then wc -l < "$1"; else echo 0; fi
+}
+
+check_brief() {
+	local cache="$DM_RUN/check.cache" age=999
+	mkdir -p "$DM_RUN"
+	[ -f "$cache" ] && age=$(( $(date +%s) - $(date -r "$cache" +%s) ))
+	if [ "$age" -ge 30 ]; then
+		/usr/share/dns-manager/check.sh --brief > "$cache.tmp" 2>/dev/null
+		mv "$cache.tmp" "$cache"
+	fi
+	cat "$cache"
+}
 
 case "$1" in
 	list)
@@ -33,57 +44,58 @@ case "$1" in
 	call)
 		case "$2" in
 			status)
+				dm_config
 				json_init
-				if pgrep -f dnscrypt-proxy >/dev/null 2>&1; then
-					json_add_boolean "dnp" 1
-				else
-					json_add_boolean "dnp" 0
-				fi
-				if pgrep -f AdGuardHome >/dev/null 2>&1; then
-					json_add_boolean "agh" 1
-				else
-					json_add_boolean "agh" 0
-				fi
-			rules=$(wc -l < "$RULES_FILE" 2>/dev/null || echo 0)
-			json_add_int "rules" "$rules"
-			rules_dns=$(awk 'NF { sub(/^[^ \t]+[ \t]+/, ""); print; exit }' "$RULES_FILE" 2>/dev/null)
-			json_add_string "rules_dns" "$rules_dns"
-				domains=$(wc -l < "$TOP_FILE" 2>/dev/null || echo 0)
-				json_add_int "warmup_domains" "$domains"
+				if dm_running dnscrypt-proxy; then json_add_boolean dnp 1; else json_add_boolean dnp 0; fi
+				if dm_running adguardhome; then json_add_boolean agh 1; else json_add_boolean agh 0; fi
+				json_add_int rules "$(count_lines "$DM_RULES_FILE")"
+				json_add_string rules_dns "$(awk 'NF { sub(/^[^ \t]+[ \t]+/, ""); print; exit }' "$DM_RULES_FILE" 2>/dev/null)"
+				json_add_int warmup_domains "$(count_lines "$DM_TOP_FILE")"
+				if [ -s "$DM_CRED_FILE" ]; then json_add_boolean agh_password_stored 1; else json_add_boolean agh_password_stored 0; fi
+				brief=$(check_brief)
+				set -- $(echo "$brief" | head -n 1)
+				[ -n "${1:-}" ] || set -- ok=0 warn=1 fail=0
+				json_add_int check_ok "${1#ok=}"
+				json_add_int check_warn "${2#warn=}"
+				json_add_int check_fail "${3#fail=}"
+				json_add_string check_details "$(echo "$brief" | tail -n +2 | cut -c1-200 | tr '\n' '|' | cut -c1-1500)"
 				json_dump
 				;;
 
 			get_local_list)
 				json_init
-				content=$(cat "$CUSTOM_FILE" 2>/dev/null)
-				json_add_string "data" "$content"
+				json_add_string data "$(cat "$DM_CUSTOM_FILE" 2>/dev/null)"
 				json_dump
 				;;
 
-		generate_rules)
-			json_load "$(cat)" 2>/dev/null
-			json_get_var skip "skip_download"
-			if [ "$skip" = "1" ]; then
-				output=$(SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh 2>&1)
-			else
-				output=$(/usr/share/dns-manager/generate-rules.sh 2>&1)
-			fi
-			code=$?
+			generate_rules)
+				skip=""
+				json_load "$(cat)" 2>/dev/null
+				json_get_var skip "skip_download"
+				if [ "$skip" = 1 ]; then
+					output=$(SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh 2>&1)
+				else
+					output=$(/usr/share/dns-manager/generate-rules.sh 2>&1)
+				fi
+				code=$?
 				json_init
-				json_add_int "code" "$code"
-				json_add_string "stdout" "$output"
+				json_add_int code "$code"
+				json_add_string stdout "$output"
 				json_dump
 				;;
 
 			extract_domains)
-				json_load "$(cat)"
+				count=""
+				json_load "$(cat)" 2>/dev/null
 				json_get_var count "count"
-				count="${count:-300}"
+				dm_config
+				count="${count:-$DM_TOP_COUNT}"
+				count=$(dm_uint "$count" "$DM_TOP_COUNT" 5000)
 				output=$(/usr/bin/dns-extract-top.sh "$count" 2>&1)
 				code=$?
 				json_init
-				json_add_int "code" "$code"
-				json_add_string "stdout" "$output"
+				json_add_int code "$code"
+				json_add_string stdout "$output"
 				json_dump
 				;;
 
@@ -91,41 +103,46 @@ case "$1" in
 				output=$(/usr/bin/dns-warmup.sh 2>&1)
 				code=$?
 				json_init
-				json_add_int "code" "$code"
-				json_add_string "stdout" "$output"
+				json_add_int code "$code"
+				json_add_string stdout "$output"
 				json_dump
 				;;
 
 			restart_dnp)
-				/etc/init.d/dnscrypt-proxy restart 2>&1
+				output=$(/etc/init.d/dnscrypt-proxy restart 2>&1)
 				code=$?
+				dm_wait_running dnscrypt-proxy 10 || code=1
+				output="${output:-dnscrypt-proxy restarted}"
 				json_init
-				json_add_int "code" "$code"
-				json_add_string "stdout" "dnscrypt-proxy restarted"
+				json_add_int code "$code"
+				json_add_string stdout "$output"
 				json_dump
 				;;
 
 			restart_agh)
-				/etc/init.d/adguardhome restart 2>&1
+				output=$(/etc/init.d/adguardhome restart 2>&1)
 				code=$?
+				dm_wait_running adguardhome 10 || code=1
+				output="${output:-AdGuardHome restarted}"
 				json_init
-				json_add_int "code" "$code"
-				json_add_string "stdout" "AdGuardHome restarted"
+				json_add_int code "$code"
+				json_add_string stdout "$output"
 				json_dump
 				;;
 
-		save_local_list)
-			json_load "$(cat)"
-			json_get_var data "data"
-			mkdir -p /etc/dns-manager
-			printf '%s' "$data" > "$CUSTOM_FILE"
-			output=$(/usr/share/dns-manager/generate-rules.sh 2>&1)
-			code=$?
-			json_init
-			json_add_int "code" "$code"
-			json_add_string "stdout" "$output"
-			json_dump
-			;;
+			save_local_list)
+				data=""
+				json_load "$(cat)" 2>/dev/null
+				json_get_var data "data"
+				mkdir -p "$DM_DIR"
+				printf '%s\n' "$data" | sed -e 's/\r$//' -e '/^[[:space:]]*$/d' > "$DM_CUSTOM_FILE"
+				output=$(SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh 2>&1)
+				code=$?
+				json_init
+				json_add_int code "$code"
+				json_add_string stdout "$output"
+				json_dump
+				;;
 		esac
 		;;
 esac

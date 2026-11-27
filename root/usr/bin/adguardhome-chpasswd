@@ -1,45 +1,30 @@
 #!/bin/sh
+set -u
 
-PASS="$1"
+. /usr/share/dns-manager/common.sh
 
-# 24.10 keeps the config at /etc/adguardhome.yaml (option 'config');
-# 25.12 uses /etc/adguardhome/adguardhome.yaml (option 'config_file').
-CONF=$(uci -q get adguardhome.config.config_file 2>/dev/null)
-[ -z "$CONF" ] && CONF=$(uci -q get adguardhome.config.config 2>/dev/null)
-CONF=${CONF:-/etc/adguardhome.yaml}
+usage() {
+	echo "Usage: adguardhome-chpasswd <new-password>"
+	echo ""
+	echo "Sets the AdGuardHome admin password, stores it in $DM_CRED_FILE"
+	echo "(readable by root only) and restarts AdGuardHome."
+	exit 1
+}
 
-if [ -z "$PASS" ]; then
-    echo "Usage: adguardhome-chpasswd <new-password>"
-    echo ""
-    echo "Example:"
-    echo "  adguardhome-chpasswd MySecurePass123"
-    exit 1
-fi
+run() {
+	local pass="${1:-}"
+	[ $# -le 1 ] || usage
+	[ -x "$DM_AGH_BIN" ] || dm_die "AdGuardHome is not installed"
+	if [ -z "$pass" ]; then
+		printf 'New AdGuardHome password: ' >&2
+		read -r pass
+		echo >&2
+	fi
+	[ -n "$pass" ] || usage
+	[ "${#pass}" -ge 8 ] || dm_die "the password must have at least 8 characters"
+	AGH_PORT=$(dm_agh_port)
+	dm_agh_set_password "$pass" || dm_die "could not change the password"
+	dm_say "Password changed; stored in $DM_CRED_FILE. AdGuardHome restarted."
+}
 
-[ -f "$CONF" ] || { echo "Error: $CONF not found"; exit 1; }
-
-HASH=""
-
-if command -v mkpasswd >/dev/null 2>&1; then
-    HASH=$(mkpasswd -m bcrypt "$PASS" 2>/dev/null)
-elif command -v htpasswd >/dev/null 2>&1; then
-    HASH=$(htpasswd -nbB -C 10 "" "$PASS" 2>/dev/null | cut -d: -f2)
-elif command -v python3 >/dev/null 2>&1; then
-    HASH=$(python3 -c "import bcrypt; print(bcrypt.hashpw(b'$PASS', bcrypt.gensalt(10)).decode())" 2>/dev/null)
-fi
-
-if [ -z "$HASH" ]; then
-    echo "Error: cannot generate bcrypt hash."
-    echo ""
-    echo "Install one of:"
-    echo "  opkg install whois       # provides mkpasswd"
-    echo "  opkg install apache2-utils  # provides htpasswd"
-    echo ""
-    echo "Or use an online bcrypt generator (e.g. bcrypt-generator.com)"
-    echo "and edit $CONF manually."
-    exit 1
-fi
-
-sed -i "s|^  - name:.*|  - name: admin|;s|^    password:.*|    password: $HASH|" "$CONF"
-/etc/init.d/adguardhome restart
-echo "Password changed. AdGuardHome restarted."
+run "$@"

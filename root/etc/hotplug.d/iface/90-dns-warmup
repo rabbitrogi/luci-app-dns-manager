@@ -1,0 +1,6 @@
+#!/bin/sh
+
+[ "$ACTION" = ifup ] || exit 0
+[ -f /tmp/dns-manager/warmup.done ] && exit 0
+( sleep 20; exec /usr/bin/dns-warmup.sh ) 2>&1 | logger -t dns-manager &
+exit 0

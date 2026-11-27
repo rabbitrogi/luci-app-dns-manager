@@ -8,113 +8,105 @@
 客户端
   │
   ▼
-AdGuardHome (:53)          ← 广告过滤 + DNS 缓存 + 访问日志
+AdGuardHome (:53)            ← 广告过滤 + DNS 缓存 + 查询日志
+  │                             同时自己应答局域网主机名（路由器、DHCP 客户端、/etc/hosts）
   │
-  ▼
-dnscrypt-proxy (:9053)     ← 加密 DNS + 中国域名分流
-  ├─ 中国域名 → 中国 DNS (明文 UDP, 如 223.5.5.5:53)
-  └─ 其他域名  → 加密 DoH (Cloudflare, NextDNS, ...)
+  ▼  tcp://127.0.0.1:9053
+dnscrypt-proxy               ← 加密 DNS + 中国域名分流
+  ├─ 中国域名 → China DNS（china_dns，如 223.5.5.5:53, 223.6.6.6:53）
+  └─ 其它域名  → 加密 DoH / DNSCrypt 解析器
+
+dnsmasq                      ← 只保留 DHCP；DNS 监听与上游转发均已关闭
 ```
 
-## 功能特性
+## 设计原则
 
-- **DNS 分流** — 利用 dnscrypt-proxy2 的 `forwarding_rules`，将中国域名路由到国内 DNS，其他流量走加密 DoH/DNSCrypt。
-
-- **自定义域名列表** — 添加需要走中国 DNS 但不在公共列表中的内网/私有域名。每次更新时与下载的 chinalist 合并（不累积）。
-
-- **一键更新** — 下载最新的中国域名列表，合并自定义域名，生成转发规则，重启 dnscrypt-proxy。
-
-- **DNS 缓存预热** — 从 AdGuardHome 的查询日志中提取高频域名，开机后自动预解析。
-
-- **安全设计** — 使用专用 rpcd 后端，仅暴露严格的 ubus 方法，禁止从 Web 界面执行任意命令。
+1. **绝不隐式使用 WAN（PPPoE / DHCP）下发的解析器。** 即使 `china_dns` 和所有加密解析器全部失效，整条链路也不会退回到它们：dnsmasq 设为 `port=0`、`noresolv=1`，dnscrypt-proxy 以 `ignore_system_dns = true` 运行，AdGuardHome 不配置 fallback，也不使用系统解析器做私网反向解析。如果你确实需要某个 WAN 下发的解析器（比如公司内网），请自己把它填进 `china_dns`。`dns-manager check` 会逐项验证。
+2. **AdGuardHome 只通过 HTTP API 配置**，不改写它的配置文件，也绝不替换已有配置。兼容 AdGuardHome 0.107.x 与 1.0.x。管理密码在安装时随机生成，保存在 `/etc/dns-manager/agh.password`（仅 root 可读）。
+3. **进入 dnscrypt-proxy 的一切都经过校验。** 域名必须像域名，解析器必须是 IP 字面量；过短或大部分是垃圾内容的列表（错误页、认证门户页）会被拒绝；新规则在替换旧规则之前，会先由一个临时 dnscrypt-proxy 实例试加载。
+4. **局域网主机名由 AdGuardHome 应答**——本机、DHCP 客户端和 `/etc/hosts`。本地域名下未知的名字只在局域网内应答，不会发给公共解析器。
 
 ## 系统要求
 
-- OpenWrt 22.03 或更高版本
-- `dnscrypt-proxy2`、`adguardhome`、`curl`、`dig`、`whois`
+- OpenWrt 23.05 或更高版本（已在 25.12.6 上测试）
+- `dnscrypt-proxy2`、`adguardhome`、`curl`、`bind-dig`、`ucode`
 
 ## 安装
 
-**重要：** AdGuardHome 默认监听 53 端口，与 dnsmasq 冲突。请先修改 dnsmasq 端口：
+在 OpenWrt 编译环境（或 feed）中构建并安装本软件包；首次开机和每次升级后会自动完成设置。手动执行或重复执行：
 
-```bash
-uci set dhcp.@dnsmasq[0].port=54
-uci commit dhcp
-/etc/init.d/dnsmasq restart
+```sh
+dns-manager setup
 ```
 
-```bash
-scp luci-app-dns-manager_0.1.0-r1_all.ipk root@路由器:/tmp/
-opkg install /tmp/luci-app-dns-manager_0.1.0-r1_all.ipk
-```
+设置是幂等的，只会改动与上述设计不一致的部分。
+
+## 使用
+
+在 LuCI 中打开 **服务 → DNS Manager**。页面显示服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。
+
+命令行：
+
+| 命令 | 作用 |
+|---|---|
+| `dns-manager check` | 验证没有任何路径通向 WAN 下发的解析器 |
+| `dns-manager setup` | 应用全部设置（可重复执行） |
+| `dns-manager update` | 下载中国域名列表并重新生成转发规则 |
+| `dns-manager rules` | 用缓存的列表重新生成转发规则 |
+| `dns-manager local-names` | 把局域网主机名重新同步到 AdGuardHome |
+| `dns-manager warmup` | 立即预热 DNS 缓存 |
+| `dns-manager extract [N]` | 从 AdGuardHome 查询日志刷新预热列表 |
+| `adguardhome-chpasswd <密码>` | 设置新的 AdGuardHome 管理密码 |
 
 ## 配置
 
-在 LuCI 中导航到 **服务 → DNS Manager**。
+| 选项 | 默认值 | 含义 |
+|---|---|---|
+| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | 逗号分隔的 `IP[:端口]`，用于中国域名列表中的所有域名 |
+| `chinalist_url` | GitHub 上的 pexcn/daily | 中国域名列表的 `http://` 或 `https://` 地址 |
+| `min_domains` | `10000` | 下载的列表有效域名少于此数即被拒绝 |
+| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | 首次开机时写入自定义列表 |
+| `top_domains_count` | `300` | 预热列表大小（每日刷新同样使用） |
+| `warmup_batch` | `20` | 预热时的并发查询数 |
+| `warmup_enabled` | `1` | WAN 就绪后预热缓存 |
+| `local_names` | `1` | 由 AdGuardHome 应答局域网主机名 |
 
-### 如何找到你所在网络最快的 DNS 服务器
+### 如何选择 `china_dns`
 
-固定 `server_names` 之前，先找出从你的网络访问最快的域名服务器：
+每一项都必须是 IP 字面量（可带端口），dnscrypt-proxy 不接受其它写法。在公司网络里通常应选内网解析器——只有它们能解析内网域名，并把内网域名加进自定义列表。家庭宽带上除非有特别理由，不要用运营商解析器：不少运营商的解析器会悄悄丢弃非 A 类型查询（TXT、HTTPS/TYPE65）。AdGuardHome 经 TCP 访问 dnscrypt-proxy，转发也走 TCP，所以列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。
 
-1. 保持 `server_names` 注释状态（默认）
-2. 重启 dnscrypt-proxy：`/etc/init.d/dnscrypt-proxy restart`
-3. 查看启动日志中的延迟排序：
-   ```bash
-   logread | grep "ms " | grep NOTICE | tail -30
-   ```
-4. 从列表中选取前 15-20 个服务器
-5. 写入 `/etc/dnscrypt-proxy2/dnscrypt-proxy.toml`：
-   ```toml
-   server_names = ['server1', 'server2', ...]
-   ```
+## 文件位置
 
-不同地区和 ISP 的最快服务器列表不同，需要根据实际网络环境自行测量。
+| 路径 | 内容 |
+|---|---|
+| `/etc/config/dns-manager` | 设置 |
+| `/etc/dns-manager/custom-chinalist.txt` | 自定义域名（每行一个） |
+| `/etc/dns-manager/chinalist.txt` | 中国域名列表的缓存 |
+| `/etc/dns-manager/agh.password` | AdGuardHome 管理账号与密码（`0600`） |
+| `/etc/dnscrypt-proxy2/forwarding-rules.txt` | 生成的转发规则 |
+| `/etc/dns-warmup/top-domains.txt` | 预热列表 |
 
-### 推荐设置
+## 说明与限制
 
-```toml
-# 固定你测出的最快服务器
-server_names = ['your-fastest-servers...']
+- 局域网地址的反向解析（PTR）不做本地应答；既没有 DHCP 主机名、也不在 `/etc/hosts` 里的设备只能用 IP 访问。
+- 新接入的 DHCP 客户端最迟一分钟内可按名字解析。
+- 本地域名下未知的名字会得到 AdGuardHome 的拦截应答（`0.0.0.0`），不会离开局域网。
+- LuCI 通过 HTTPS 访问时，浏览器会拦截以明文 HTTP 嵌入的 AdGuardHome 页面，请使用链接。
+- 和之前一样，AdGuardHome 不应答 AAAA 记录（`aaaa_disabled`）。
 
-# 从最快的 5 个服务器中随机选择（速度和冗余的最佳平衡）
-lb_strategy = 'p5'
+## 从 0.2.x 升级
 
-cache_size = 16384
-forwarding_rules = '/etc/dnscrypt-proxy2/forwarding-rules.txt'
-bootstrap_resolvers = ['223.5.5.5:53', '119.29.29.29:53']
-ignore_system_dns = true
-```
-
-**为什么选 `p5`？** `p5` 策略从最快的 5 个服务器中随机选 1 个。对比测试表明，它优于 `wp2`（默认）、`p2`、`p6`、`p9` —— 平均延迟更低，一致性更好，5 个服务器提供足够的冗余。
-
-### AdGuardHome 配置
-
-AdGuardHome 在首次启动时自动配置：
-
-- **Web 界面**：`http://路由器:3000`
-- **默认账户**：`admin` / `admin`（**请立即修改！**）
-- **上游 DNS**：`127.0.0.1:9053`（dnscrypt-proxy）
-- **缓存**：32MB
-- **过滤规则**：AdGuard DNS filter + Anti-AD（中文广告过滤）
-
-修改管理密码：
-
-```bash
-# 安装 bcrypt 工具（一次性）
-opkg install whois
-
-# 设置新密码
-adguardhome-chpasswd 我的密码
-```
-
-或不安装额外工具，使用在线 bcrypt 生成器手动编辑 `/etc/adguardhome.yaml`。
+- dnsmasq 从 54 端口改为完全不监听 DNS。
+- 仍在使用默认口令 `admin/admin123`（或 `admin/admin`）的 AdGuardHome 会在首次运行时换成随机密码，保存在 `/etc/dns-manager/agh.password`。
+- 支持 AdGuardHome 1.0.x（0.2.x 在它上面会悄悄失去分流功能）。
+- `china_dns` 必须是 `IP[:端口]` 列表；`forwarding_rules` 选项已移除（路径固定）。
 
 ## 致谢
 
 - **[dnscrypt-proxy2](https://github.com/DNSCrypt/dnscrypt-proxy)** by Frank Denis
 - **[AdGuardHome](https://github.com/AdguardTeam/AdGuardHome)** by AdGuard
-- **[chinadns-ng](https://github.com/zfl9/chinadns-ng)** by Otokaze
 - **[pexcn/daily](https://github.com/pexcn/daily)** — 中国域名列表
+- **[anti-AD](https://anti-ad.net)** — 中文广告过滤列表
 
 ## 许可证
 

@@ -19,26 +19,23 @@ msgstr "基本设置"
 msgid "China DNS"
 msgstr "中国 DNS"
 
-msgid "e.g. 223.5.5.5:53, 223.6.6.6:53. Do not use ISP-assigned DNS (from PPPoE/DHCP): carriers drop non-A type queries (TXT, HTTPS/TYPE65). AdGuardHome reaches dnscrypt over TCP, so forwarding inherits TCP: every server listed must answer TCP/53 (119.29.29.29 TCP is unreachable from many networks - avoid)."
-msgstr "例如 223.5.5.5:53, 223.6.6.6:53。请勿使用运营商 DNS（PPPoE/DHCP 下发的）：实测联通/移动会丢弃 TXT、HTTPS(TYPE65) 等非 A 类型查询。AdGuardHome 经 TCP 访问 dnscrypt，转发会继承 TCP：列出的每台服务器都必须能应答 TCP/53（119.29.29.29 的 TCP 在多数网络不可达——避免使用）。"
+msgid "Comma separated IP[:port] list. Queries for domains in the China list go there. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose; carriers often drop non-A queries (TXT, HTTPS/TYPE65). AdGuardHome reaches dnscrypt-proxy over TCP, so forwarded queries use TCP too: every server must answer on TCP/53 (119.29.29.29 does not from many networks)."
+msgstr "逗号分隔的 IP[:端口] 列表，中国域名列表中的域名交给它解析。除非你在此显式填写，否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。运营商 DNS 常丢弃 TXT、HTTPS(TYPE65) 等非 A 类型查询。AdGuardHome 经 TCP 访问 dnscrypt-proxy，转发也走 TCP：列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。"
 
-msgid "Upstream: "
-msgstr "上游："
+msgid "Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53"
+msgstr "请填写一个或多个 IP[:端口]，例如 223.5.5.5:53, 223.6.6.6:53"
 
-msgid "Differs from saved China DNS - Save & Apply regenerates the rules."
-msgstr "与已保存的中国 DNS 不一致——保存并应用将自动重新生成规则。"
+msgid "Invalid IP address: %s"
+msgstr "无效的 IP 地址：%s"
 
-msgid "DNS settings changed - regenerating forwarding rules from cached domain list..."
-msgstr "DNS 设置已变更——正在用缓存域名列表重新生成转发规则……"
-
-msgid "Rule regeneration failed: "
-msgstr "规则重新生成失败："
+msgid "Invalid IPv6 address: %s"
+msgstr "无效的 IPv6 地址：%s"
 
 msgid "Chinalist URL"
 msgstr "中国域名列表地址"
 
-msgid "Forwarding Rules Path"
-msgstr "转发规则文件路径"
+msgid "Enter a http:// or https:// URL"
+msgstr "请输入 http:// 或 https:// 开头的地址"
 
 msgid "Top Domains Count"
 msgstr "预热域名数量"
@@ -46,8 +43,17 @@ msgstr "预热域名数量"
 msgid "Warmup Batch Size"
 msgstr "预热并发数"
 
+msgid "Expecting a number between 1 and %d"
+msgstr "请输入 1 到 %d 之间的数字"
+
 msgid "Enable Boot Warmup"
 msgstr "启用开机预热"
+
+msgid "Resolve LAN Host Names"
+msgstr "解析局域网主机名"
+
+msgid "AdGuardHome answers for this router, its DHCP clients and /etc/hosts. Unknown names under the local domain stay inside the LAN."
+msgstr "由 AdGuardHome 解析本机、DHCP 客户端和 /etc/hosts 中的主机名；本地域名下未知的名字只在局域网内应答。"
 
 msgid "Service Status"
 msgstr "服务状态"
@@ -55,17 +61,32 @@ msgstr "服务状态"
 msgid "Forwarding Rules"
 msgstr "转发规则"
 
+msgid "Loading..."
+msgstr "加载中..."
+
 msgid "rules"
 msgstr "条规则"
 
-msgid "Loading..."
-msgstr "加载中..."
+msgid "Upstream: "
+msgstr "上游："
+
+msgid "Differs from saved China DNS - Save & Apply regenerates the rules."
+msgstr "与已保存的中国 DNS 不一致——保存并应用将自动重新生成规则。"
 
 msgid "Restart dnscrypt-proxy"
 msgstr "重启 dnscrypt-proxy"
 
 msgid "Restart AdGuardHome"
 msgstr "重启 AdGuardHome"
+
+msgid "Self-check"
+msgstr "自检"
+
+msgid "All checks passed"
+msgstr "全部检查通过"
+
+msgid "AdGuardHome admin password is stored in /etc/dns-manager/agh.password (readable by root only)."
+msgstr "AdGuardHome 管理密码保存在 /etc/dns-manager/agh.password（仅 root 可读）。"
 
 msgid "Domain List & Cache"
 msgstr "域名列表与缓存"
@@ -85,23 +106,29 @@ msgstr "AdGuardHome"
 msgid "Web UI: "
 msgstr "Web 界面："
 
+msgid "LuCI is served over HTTPS: the embedded AdGuardHome view (plain HTTP) is blocked by the browser, use the link above."
+msgstr "LuCI 通过 HTTPS 访问，浏览器会拦截以明文 HTTP 嵌入的 AdGuardHome 页面，请使用上面的链接。"
+
 msgid "Toggle Embedded View"
 msgstr "切换嵌入视图"
 
 msgid "Custom China Domains"
 msgstr "自定义中国域名"
 
-msgid "One domain per line. Merged with downloaded chinalist on update."
+msgid "One domain per line. Merged with the downloaded chinalist on update."
 msgstr "每行一个域名，更新时与下载的中国域名列表合并。"
 
 msgid "Save Custom Domains"
 msgstr "保存自定义域名"
 
+msgid "Saving..."
+msgstr "保存中..."
+
 msgid "Saved"
 msgstr "已保存"
 
-msgid "Saving..."
-msgstr "保存中..."
+msgid "failed"
+msgstr "失败"
 
 msgid "Running..."
 msgstr "执行中..."
@@ -114,3 +141,9 @@ msgstr "完成"
 
 msgid "Error: "
 msgstr "错误："
+
+msgid "DNS settings changed - regenerating forwarding rules from cached domain list..."
+msgstr "DNS 设置已变更——正在用缓存域名列表重新生成转发规则……"
+
+msgid "Rule regeneration failed: "
+msgstr "规则重新生成失败："
