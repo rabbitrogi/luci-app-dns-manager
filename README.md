@@ -52,7 +52,7 @@ While the marker exists, `dns-manager check` reports `FAIL` for AdGuardHome (`se
 
 ## Usage
 
-Open **Services → DNS Manager** in LuCI. The page shows the service state, the result of the self-check, the actions (update the domain list, extract the top domains, warm the cache, restart the services), the custom domain list and the settings. Sessions with write access to DNS Manager also see the AdGuardHome username and password under the web interface link (see below).
+Open **Services → DNS Manager** in LuCI. The page shows the service state, the result of the self-check, the actions (update the domain list, extract the top domains, warm the cache, restart the services), the custom domain list and the settings. Sessions with write access to DNS Manager also get an **Open AdGuardHome** button, which opens AdGuardHome in a new tab and signs you in automatically (see below).
 
 Command line:
 
@@ -71,7 +71,7 @@ Command line:
 
 The admin user is `admin`. Its password is generated when AdGuardHome is first set up, and again when an old default password (`admin123` or `admin`) is found. A fresh setup run from a terminal prints the login once (`AdGuardHome: web interface login: ...`); nowhere else does the password appear. Without a terminal, on the first boot and in the system log only the file that holds it is named, and a replaced default password is never printed at all. Ways to get it:
 
-- **LuCI**: **Services → DNS Manager** shows the username and the password in the AdGuardHome block, right under the web interface link. The two fields appear only for sessions with write access to DNS Manager, and only when this app knows the password.
+- **LuCI**: **Services → DNS Manager** has an **Open AdGuardHome** button in the AdGuardHome block. It opens AdGuardHome in a new tab and signs you in; the password itself is never shown. Sessions with read-only access do not get the button's sign-in (the link above still opens the AdGuardHome login page).
 - **File**: `/etc/dns-manager/agh.password`, readable by root only. The user name is on the first line, the password on the second.
 - **Forgotten, or changed inside AdGuardHome**: `adguardhome-chpasswd <new-password>` sets a new password (8 characters or more; it prompts when called without one), stores it in the same file and restarts AdGuardHome. Run `dns-manager setup` afterwards to apply what the setup had to skip.
 

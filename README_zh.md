@@ -52,7 +52,7 @@ dns-manager setup
 
 ## 使用
 
-在 LuCI 中打开 **服务 → DNS Manager**。页面显示服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。拥有 DNS Manager 写权限的会话还会在 AdGuardHome 的 Web 界面链接下方看到用户名和密码（见下文）。
+在 LuCI 中打开 **服务 → DNS Manager**。页面显示服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。拥有 DNS Manager 写权限的会话还会在 AdGuardHome 区块看到 **打开 AdGuardHome** 按钮，它会在新标签页打开 AdGuardHome 并自动登录（见下文）。
 
 命令行：
 
@@ -71,7 +71,7 @@ dns-manager setup
 
 管理用户是 `admin`。密码在首次设置 AdGuardHome 时生成，发现仍在使用旧默认密码（`admin123` 或 `admin`）时也会重新生成。在终端上执行的全新安装会把登录信息打印一次（`AdGuardHome: web interface login: ...`），除此之外密码不会出现在任何地方：非终端运行、首次开机和系统日志里都只写明保存它的文件路径，替换默认密码得到的新密码则从不打印。获取方式：
 
-- **LuCI**：**服务 → DNS Manager** 页面的 AdGuardHome 区块中，Web 界面链接下方显示用户名和密码。这两项只对拥有 DNS Manager 写权限的会话显示，而且仅在本应用知道当前密码时才有内容。
+- **LuCI**：**服务 → DNS Manager** 页面的 AdGuardHome 区块中有 **打开 AdGuardHome** 按钮。它会在新标签页打开 AdGuardHome 并自动登录，密码本身不会显示在页面上。只读会话无法自动登录（上面的链接仍会打开 AdGuardHome 的登录页）。
 - **文件**：`/etc/dns-manager/agh.password`，仅 root 可读。第一行是用户名，第二行是密码。
 - **忘记密码，或在 AdGuardHome 界面里改过密码**：用 `adguardhome-chpasswd <新密码>` 交出一个新密码（至少 8 个字符；不带参数运行时会提示输入），新密码存入同一个文件，并重启 AdGuardHome。之后执行一次 `dns-manager setup`，补上之前跳过的设置。
 
