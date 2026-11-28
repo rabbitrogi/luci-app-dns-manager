@@ -109,17 +109,11 @@ msgstr "AdGuardHome"
 msgid "Web UI: "
 msgstr "Web 界面："
 
-msgid "Username"
-msgstr "用户名"
+msgid "The button opens AdGuardHome in a new tab and signs you in with the password stored on this router."
+msgstr "点击按钮会在新标签页打开 AdGuardHome，并用本路由器保存的密码自动登录。"
 
-msgid "Password"
-msgstr "密码"
-
-msgid "LuCI is served over HTTPS: the embedded AdGuardHome view (plain HTTP) is blocked by the browser, use the link above."
-msgstr "LuCI 通过 HTTPS 访问，浏览器会拦截以明文 HTTP 嵌入的 AdGuardHome 页面，请使用上面的链接。"
-
-msgid "Toggle Embedded View"
-msgstr "切换嵌入视图"
+msgid "Open AdGuardHome"
+msgstr "打开 AdGuardHome"
 
 msgid "Custom China Domains"
 msgstr "自定义中国域名"

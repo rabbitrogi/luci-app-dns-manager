@@ -14,7 +14,6 @@ var callExtract    = rpc.declare({ object: 'dns-manager', method: 'extract_domai
 var callWarmup     = rpc.declare({ object: 'dns-manager', method: 'warmup' });
 var callRestartDnp = rpc.declare({ object: 'dns-manager', method: 'restart_dnp' });
 var callRestartAgh = rpc.declare({ object: 'dns-manager', method: 'restart_agh' });
-var callGetAghCreds = rpc.declare({ object: 'dns-manager', method: 'get_agh_credentials' });
 
 var asText = function(s) {
 	return [ String(s == null ? '' : s) ];
@@ -328,11 +327,7 @@ return view.extend({
 			'.dm-c h4{margin:0 0 3px}' +
 			'.dm-d{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:4px}' +
 			'.dm-g{background:#4caf50}.dm-r{background:#f44336}' +
-			'.dm-b{margin:10px 0;display:flex;gap:8px;flex-wrap:wrap}' +
-			'.dm-cred{display:flex;flex-wrap:wrap;align-items:center;gap:4px 16px;margin:0 0 9px}' +
-			'.dm-cred label{display:inline-flex;align-items:center;gap:6px}' +
-			'.dm-cred input{font-family:var(--font-mono,monospace)}' +
-			'@media screen and (max-device-width:600px){.dm-cred label{flex:1 1 100%;flex-direction:column;align-items:stretch;gap:0}.dm-cred input{width:auto;min-width:0}}'));
+			'.dm-b{margin:10px 0;display:flex;gap:8px;flex-wrap:wrap}'));
 		el.appendChild(E('h3', {}, asText(_('Service Status'))));
 		el.appendChild(E('div', { 'class': 'dm-s' }, [
 			E('div', { 'class': 'dm-c' }, [
@@ -370,60 +365,17 @@ return view.extend({
 
 		var host = window.location.hostname;
 		var url = 'http://' + host + ':3000';
-		var secure = window.location.protocol === 'https:';
 		el.appendChild(E('h3', {}, asText(_('AdGuardHome'))));
-		var linkEl = E('p', {}, [E('span', {}, asText(_('Web UI: '))), E('a', { href: url, target: '_blank' }, asText(url))]);
-		el.appendChild(linkEl);
-		this.loadCredentials(el, linkEl);
-		if (secure) {
-			el.appendChild(E('p', { 'style': 'font-size:12px;color:#ff9800' },
-				asText(_('LuCI is served over HTTPS: the embedded AdGuardHome view (plain HTTP) is blocked by the browser, use the link above.'))));
-		}
-		else {
-			var frame = E('iframe', {
-				'id': 'dm-agh-frame',
-				'data-src': url,
-				'style': 'width:100%;height:600px;border:1px solid #ccc;display:none;margin-top:6px'
-			});
-			el.appendChild(E('button', {
-				'class': 'cbi-button cbi-button-action',
-				'click': function() {
-					if (!frame.hasAttribute('src'))
-						frame.src = frame.getAttribute('data-src');
-					frame.style.display = frame.style.display === 'none' ? 'block' : 'none';
-				}
-			}, asText(_('Toggle Embedded View'))));
-			el.appendChild(frame);
-		}
+		el.appendChild(E('p', {}, [E('span', {}, asText(_('Web UI: '))), E('a', { href: url, target: '_blank', 'rel': 'noopener' }, asText(url))]));
+		el.appendChild(E('p', { 'style': 'margin:0 0 6px' },
+			asText(_('The button opens AdGuardHome in a new tab and signs you in with the password stored on this router.'))));
+		el.appendChild(E('button', {
+			'class': 'cbi-button cbi-button-positive',
+			'click': function() {
+				window.open(L.url('admin', 'services', 'dns-manager', 'agh'), '_blank', 'noopener');
+			}
+		}, asText(_('Open AdGuardHome'))));
 		return el;
-	},
-
-	// Write-only RPC, fetched once (never polled): the row is rendered only for sessions it is granted to.
-	loadCredentials: function(section, after) {
-		callGetAghCreds().then(function(res) {
-			if (res == null || typeof res != 'object')
-				return;
-
-			var user = res.username, pass = res.password;
-			if (typeof user != 'string' || typeof pass != 'string' || !user || !pass)
-				return;
-
-			var field = function(id, label, value) {
-				return E('label', {}, [ asText(label), E('input', {
-					'id': id,
-					'type': 'text',
-					'class': 'cbi-input-text',
-					'readonly': 'readonly',
-					'value': value,
-					'click': function(ev) { ev.currentTarget.select(); }
-				}) ]);
-			};
-
-			section.insertBefore(E('div', { 'id': 'dm-agh-cred', 'class': 'dm-cred' }, [
-				field('dm-agh-user', _('Username'), user),
-				field('dm-agh-passwd', _('Password'), pass)
-			]), after.nextSibling);
-		}).catch(function() {});
 	},
 
 	rpcBtn: function(label, fn) {
