@@ -127,6 +127,7 @@ check_rules() {
 
 check_agh() {
 	local legacy
+	[ -f "$DM_PENDING" ] && report FAIL "adguardhome" "setup is still pending from the first boot ($DM_PENDING); it completes once the network is up"
 	if dm_running adguardhome; then
 		report OK "adguardhome" "running"
 	else

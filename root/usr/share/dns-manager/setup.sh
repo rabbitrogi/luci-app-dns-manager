@@ -69,10 +69,10 @@ run() {
 			step_dnsmasq
 			step_dnscrypt
 			/usr/share/dns-manager/setup-agh.sh || dm_warn "AdGuardHome setup incomplete"
-			[ "$DM_LOCAL_NAMES" = 1 ] && DM_FORCE=1 /usr/share/dns-manager/local-names.sh
+			[ "$DM_BOOTSTRAP" = 1 ] || { [ "$DM_LOCAL_NAMES" = 1 ] && DM_FORCE=1 /usr/share/dns-manager/local-names.sh; }
 			step_warmup
 			step_cron
-			/usr/share/dns-manager/check.sh --brief
+			[ "$DM_BOOTSTRAP" = 1 ] || /usr/share/dns-manager/check.sh --brief
 			;;
 		*) dm_die "usage: setup.sh [all|dnsmasq|dnscrypt|agh|names|warmup|cron]" ;;
 	esac
