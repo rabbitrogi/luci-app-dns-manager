@@ -10,5 +10,14 @@
 			"acl": [ "luci-app-dns-manager" ],
 			"uci": { "dns-manager": true }
 		}
+	},
+	"admin/services/dns-manager/agh": {
+		"action": {
+			"type": "template",
+			"path": "dns-manager/agh-login"
+		},
+		"depends": {
+			"acl": [ "luci-app-dns-manager" ]
+		}
 	}
 }

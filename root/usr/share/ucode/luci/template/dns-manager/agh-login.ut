@@ -1,0 +1,34 @@
+{# dns-manager: start an AdGuardHome session for the logged-in LuCI user and hand the browser over. #}
+{%
+	const fs = require('fs');
+	const groups = (ctx.authacl && ctx.authacl['access-group']) ? ctx.authacl['access-group'] : null;
+	const acl = (groups && groups['luci-app-dns-manager']) ? groups['luci-app-dns-manager'] : null;
+
+	const refuse = function(code, message) {
+		http.status(code, message);
+		http.header('Content-Type', 'text/plain; charset=UTF-8');
+		http.header('Cache-Control', 'no-store');
+		http.write(message);
+	};
+
+	if (!acl || !(('write' in acl)))
+		refuse(403, 'Forbidden');
+	else {
+		const proc = fs.popen('/usr/share/dns-manager/agh-login.sh', 'r');
+		const out = trim(proc.read('all') ?? '');
+		proc.close();
+
+		let res = null;
+		try { res = json(out); } catch (e) {}
+
+		if (!(res && res.session && res.port))
+			refuse(502, 'AdGuardHome login failed');
+		else {
+			const host = split(http.getenv('HTTP_HOST') ?? '192.168.1.1', ':')[0];
+
+			http.header('Set-Cookie', `agh_session=${res.session}; Path=/; HttpOnly; SameSite=Lax`);
+			http.header('Cache-Control', 'no-store');
+			http.redirect(`http://${host}:${res.port}/`);
+		}
+	}
+%}
