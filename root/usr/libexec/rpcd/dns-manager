@@ -25,8 +25,6 @@ case "$1" in
 		json_close_object
 		json_add_object "get_local_list"
 		json_close_object
-		json_add_object "get_agh_credentials"
-		json_close_object
 		json_add_object "generate_rules"
 			json_add_string "skip_download"
 		json_close_object
@@ -67,15 +65,6 @@ case "$1" in
 			get_local_list)
 				json_init
 				json_add_string data "$(cat "$DM_CUSTOM_FILE" 2>/dev/null)"
-				json_dump
-				;;
-
-			get_agh_credentials)
-				json_init
-				if dm_agh_creds; then
-					json_add_string username "$AGH_USER"
-					json_add_string password "$AGH_PASS"
-				fi
 				json_dump
 				;;
 
