@@ -41,9 +41,18 @@ dns-manager setup
 
 设置是幂等的，只会改动与上述设计不一致的部分。
 
+### 首次开机
+
+首次开机时，设置在网络接口出现之前就运行了，这时 AdGuardHome 还无法启动，因此分成两个阶段：
+
+1. **开机早期。** 如果 AdGuardHome 还没有配置文件，先由一个临时 AdGuardHome 实例通过安装 API 生成配置，并在文件就位前写入 DNS 设置（上游 `tcp://127.0.0.1:9053`、不配置 fallback、私网反向解析不使用系统解析器）。真正的 AdGuardHome 只启用、不启动，`/etc/dns-manager/agh.pending` 记录设置尚未完成。全新安装时标记内容为 `fresh`，第二个阶段据此尝试订阅初始过滤列表（AdGuard DNS filter、Anti-AD）。
+2. **网络就绪。** 任一接口上线后，hotplug 脚本等待 15 秒，在后台完成剩余部分：常规的 AdGuardHome 设置、重新同步局域网主机名、自检。最多尝试三次，每次间隔 15 秒，只有成功才会删除标记。订阅这两个过滤列表是尽力而为：WAN 未就绪或下载失败时只会记录一条警告，既不会阻塞 DNS 设置，也不会阻止删除标记；遇到这种情况可以稍后在 AdGuardHome 网页界面里手动添加。
+
+标记存在期间，`dns-manager check` 对 AdGuardHome 报告 `FAIL`（`setup is still pending from the first boot`）。刚刷完机时出现属于正常现象，会自行消失。如果一直不消失，手动执行 `dns-manager setup`：它会跑完第二个阶段并删除标记。在已经运行起来的系统上安装时没有需要延后的部分，两个阶段一次完成，不会产生标记。
+
 ## 使用
 
-在 LuCI 中打开 **服务 → DNS Manager**。页面显示服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。
+在 LuCI 中打开 **服务 → DNS Manager**。页面显示服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。拥有 DNS Manager 写权限的会话还会在 AdGuardHome 的 Web 界面链接下方看到用户名和密码（见下文）。
 
 命令行：
 
@@ -56,7 +65,17 @@ dns-manager setup
 | `dns-manager local-names` | 把局域网主机名重新同步到 AdGuardHome |
 | `dns-manager warmup` | 立即预热 DNS 缓存 |
 | `dns-manager extract [N]` | 从 AdGuardHome 查询日志刷新预热列表 |
-| `adguardhome-chpasswd <密码>` | 设置新的 AdGuardHome 管理密码 |
+| `adguardhome-chpasswd <密码>` | 设置新的 AdGuardHome 管理密码，存入 `/etc/dns-manager/agh.password` 并重启 AdGuardHome |
+
+### AdGuardHome 管理密码
+
+管理用户是 `admin`。密码在首次设置 AdGuardHome 时生成，发现仍在使用旧默认密码（`admin123` 或 `admin`）时也会重新生成。在终端上执行的全新安装会把登录信息打印一次（`AdGuardHome: web interface login: ...`），除此之外密码不会出现在任何地方：非终端运行、首次开机和系统日志里都只写明保存它的文件路径，替换默认密码得到的新密码则从不打印。获取方式：
+
+- **LuCI**：**服务 → DNS Manager** 页面的 AdGuardHome 区块中，Web 界面链接下方显示用户名和密码。这两项只对拥有 DNS Manager 写权限的会话显示，而且仅在本应用知道当前密码时才有内容。
+- **文件**：`/etc/dns-manager/agh.password`，仅 root 可读。第一行是用户名，第二行是密码。
+- **忘记密码，或在 AdGuardHome 界面里改过密码**：用 `adguardhome-chpasswd <新密码>` 交出一个新密码（至少 8 个字符；不带参数运行时会提示输入），新密码存入同一个文件，并重启 AdGuardHome。之后执行一次 `dns-manager setup`，补上之前跳过的设置。
+
+不知道密码时，本应用不会改动 AdGuardHome：`dns-manager check` 会报告密码未知、DNS 设置未验证。
 
 ## 配置
 
@@ -82,7 +101,8 @@ dns-manager setup
 | `/etc/config/dns-manager` | 设置 |
 | `/etc/dns-manager/custom-chinalist.txt` | 自定义域名（每行一个） |
 | `/etc/dns-manager/chinalist.txt` | 中国域名列表的缓存 |
-| `/etc/dns-manager/agh.password` | AdGuardHome 管理账号与密码（`0600`） |
+| `/etc/dns-manager/agh.password` | AdGuardHome 管理账号与密码：第一行用户名，第二行密码（`0600`，仅 root 可读） |
+| `/etc/dns-manager/agh.pending` | 仅在首次开机延后的 AdGuardHome 设置尚未完成时存在，完成后删除 |
 | `/etc/dnscrypt-proxy2/forwarding-rules.txt` | 生成的转发规则 |
 | `/etc/dns-warmup/top-domains.txt` | 预热列表 |
 

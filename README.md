@@ -41,9 +41,18 @@ dns-manager setup
 
 The setup is idempotent: it only changes what differs from the design above.
 
+### First boot
+
+On a fresh first boot the setup runs before any network interface exists, too early for AdGuardHome to start, so it runs in two phases:
+
+1. **Early boot.** If AdGuardHome has no configuration yet, a temporary AdGuardHome instance generates it through its install API and takes the DNS settings (upstream `tcp://127.0.0.1:9053`, no fallback resolvers, system resolver unused for private reverse lookups) before the file is put in place. The real AdGuardHome is enabled but not started, and `/etc/dns-manager/agh.pending` records that the setup is incomplete. For a fresh install the marker holds `fresh`, which makes the second phase try to subscribe the initial filter lists (AdGuard DNS filter, Anti-AD).
+2. **Network up.** When an interface comes up, a hotplug script waits 15 seconds and runs the rest in the background: the normal AdGuardHome setup, a resync of the LAN host names and the self-check. It tries up to three times, 15 seconds apart; the marker is removed only when an attempt succeeds. Subscribing the two filter lists is best effort: when the WAN is not ready or a download fails, the setup only logs a warning, which blocks neither the DNS setup nor the removal of the marker. Add the lists later in the AdGuardHome web interface if that happens.
+
+While the marker exists, `dns-manager check` reports `FAIL` for AdGuardHome (`setup is still pending from the first boot`). This is normal right after a fresh flash and clears by itself. If it does not, run `dns-manager setup` by hand: it runs the second phase and removes the marker. On a system that is already up and running there is nothing to defer: both phases run at once and no marker is written.
+
 ## Usage
 
-Open **Services → DNS Manager** in LuCI. The page shows the service state, the result of the self-check, the actions (update the domain list, extract the top domains, warm the cache, restart the services), the custom domain list and the settings.
+Open **Services → DNS Manager** in LuCI. The page shows the service state, the result of the self-check, the actions (update the domain list, extract the top domains, warm the cache, restart the services), the custom domain list and the settings. Sessions with write access to DNS Manager also see the AdGuardHome username and password under the web interface link (see below).
 
 Command line:
 
@@ -56,7 +65,17 @@ Command line:
 | `dns-manager local-names` | resync the LAN host names into AdGuardHome |
 | `dns-manager warmup` | warm the DNS cache now |
 | `dns-manager extract [N]` | refresh the warmup list from the AdGuardHome query log |
-| `adguardhome-chpasswd <password>` | set a new AdGuardHome admin password |
+| `adguardhome-chpasswd <password>` | set a new AdGuardHome admin password, store it in `/etc/dns-manager/agh.password` and restart AdGuardHome |
+
+### AdGuardHome admin password
+
+The admin user is `admin`. Its password is generated when AdGuardHome is first set up, and again when an old default password (`admin123` or `admin`) is found. A fresh setup run from a terminal prints the login once (`AdGuardHome: web interface login: ...`); nowhere else does the password appear. Without a terminal, on the first boot and in the system log only the file that holds it is named, and a replaced default password is never printed at all. Ways to get it:
+
+- **LuCI**: **Services → DNS Manager** shows the username and the password in the AdGuardHome block, right under the web interface link. The two fields appear only for sessions with write access to DNS Manager, and only when this app knows the password.
+- **File**: `/etc/dns-manager/agh.password`, readable by root only. The user name is on the first line, the password on the second.
+- **Forgotten, or changed inside AdGuardHome**: `adguardhome-chpasswd <new-password>` sets a new password (8 characters or more; it prompts when called without one), stores it in the same file and restarts AdGuardHome. Run `dns-manager setup` afterwards to apply what the setup had to skip.
+
+Without the password this app leaves AdGuardHome untouched: `dns-manager check` then reports the password as unknown and the DNS settings as unverified.
 
 ## Configuration
 
@@ -82,7 +101,8 @@ Every entry must be an IP literal (optionally with a port) — dnscrypt-proxy re
 | `/etc/config/dns-manager` | settings |
 | `/etc/dns-manager/custom-chinalist.txt` | your custom domains (one per line) |
 | `/etc/dns-manager/chinalist.txt` | cached copy of the China domain list |
-| `/etc/dns-manager/agh.password` | AdGuardHome admin credentials (user and password, `0600`) |
+| `/etc/dns-manager/agh.password` | AdGuardHome admin credentials: user name on line 1, password on line 2 (`0600`, root only) |
+| `/etc/dns-manager/agh.pending` | only while the deferred first-boot setup of AdGuardHome is incomplete; removed once it completes |
 | `/etc/dnscrypt-proxy2/forwarding-rules.txt` | the generated forwarding rules |
 | `/etc/dns-warmup/top-domains.txt` | the warmup list |
 
