@@ -21,6 +21,8 @@ DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
 DM_NAMES_BEGIN="# dns-manager:local-names begin"
 DM_NAMES_END="# dns-manager:local-names end"
 DM_SELFTEST_STAMP="sdns://AAAAAAAAAAAACzEyNy4wLjAuMTo5"
+DM_PENDING="$DM_DIR/agh.pending"
+DM_BOOTSTRAP="${DM_BOOTSTRAP:-0}"
 
 DM_CHINA_DNS=""
 DM_DNS=""
@@ -337,22 +339,45 @@ dm_random_password() {
 	printf '%s\n' "$pw"
 }
 
+# $7 (optional): DNS settings applied through the API of the same temporary instance once the
+# install is done; the instance then listens on web port $3 and its dns_info stays in $DM_TMP/agh.body
 dm_agh_temp_configure() {
-	local wport pid
+	local wport pid ok=0
 	[ -n "$DM_TMP" ] || return 1
 	wport=$(dm_free_port 39482) || return 1
 	mkdir -p "$6"
 	"$DM_AGH_BIN" -c "$6/AdGuardHome.yaml" -w "$6" --web-addr 127.0.0.1:$wport --no-check-update >/dev/null 2>&1 &
 	pid=$!
-	dm_wait_http "$wport" 30 || { kill "$pid" 2>/dev/null; dm_err "AdGuardHome setup instance did not start"; return 1; }
-	dm_json_configure "$1" "$2" "$3" "$4" "$5" > "$DM_TMP/configure.json"
-	AGH_HTTP=$(curl -s -m 30 -o "$DM_TMP/configure.out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
-		-d @"$DM_TMP/configure.json" "http://127.0.0.1:$wport/control/install/configure")
+	if dm_wait_http "$wport" 30; then
+		dm_json_configure "$1" "$2" "$3" "$4" "$5" > "$DM_TMP/configure.json"
+		AGH_HTTP=$(curl -s -m 30 -o "$DM_TMP/configure.out" -w '%{http_code}' -X POST -H 'Content-Type: application/json' \
+			-d @"$DM_TMP/configure.json" "http://127.0.0.1:$wport/control/install/configure")
+		if [ "$AGH_HTTP" = 200 ] && [ -s "$6/AdGuardHome.yaml" ]; then
+			ok=1
+		else
+			dm_err "AdGuardHome install/configure failed (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/configure.out" | tr -d '\n')"
+		fi
+	else
+		dm_err "AdGuardHome setup instance did not start"
+	fi
+	if [ "$ok" = 1 ] && [ -n "${7:-}" ]; then
+		AGH_PORT=$3
+		AGH_USER="admin"
+		AGH_PASS=$1
+		if ! dm_agh_wait_api 30; then
+			ok=0
+			dm_err "AdGuardHome setup instance did not move to web port $3"
+		elif ! dm_agh_api POST /control/dns_config "$7"; then
+			ok=0
+			dm_err "AdGuardHome setup instance rejected the DNS settings (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/agh.body" | tr -d '\n')"
+		elif ! dm_agh_api GET /control/dns_info; then
+			ok=0
+			dm_err "AdGuardHome setup instance did not report its DNS settings (HTTP $AGH_HTTP)"
+		fi
+	fi
 	kill "$pid" 2>/dev/null
 	wait "$pid" 2>/dev/null
-	[ "$AGH_HTTP" = 200 ] && [ -s "$6/AdGuardHome.yaml" ] && return 0
-	dm_err "AdGuardHome install/configure failed (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/configure.out" | tr -d '\n')"
-	return 1
+	[ "$ok" = 1 ]
 }
 
 dm_agh_set_password() {

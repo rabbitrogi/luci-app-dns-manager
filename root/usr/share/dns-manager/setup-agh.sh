@@ -22,24 +22,13 @@ agh_add_filter() {
 	dm_warn "add it later in the AdGuardHome web interface"
 }
 
-agh_fresh_install() {
-	local conf
-	dm_agh_creds || { dm_agh_store_creds admin "$(dm_random_password)"; dm_agh_creds || dm_die "cannot generate the AdGuardHome password"; }
-	AGH_PORT=3000
-	dm_agh_temp_configure "$AGH_PASS" 0.0.0.0 3000 0.0.0.0 53 "$DM_TMP/agh" || return 1
-	conf=$(dm_agh_conf)
-	mkdir -p "$(dirname "$conf")"
-	( umask 077; cat "$DM_TMP/agh/AdGuardHome.yaml" > "$conf" )
-	chown "$(dm_agh_user):$(dm_agh_group)" "$conf"
-	chmod 0600 "$conf"
-	"$DM_AGH_INIT" enable >/dev/null 2>&1
-	"$DM_AGH_INIT" restart >/dev/null 2>&1
-	dm_wait_running adguardhome 20 || { dm_err "AdGuardHome did not start - check: logread | grep AdGuardHome"; return 1; }
-	AGH_PORT=$(dm_agh_port)
-	dm_agh_wait_api 30 || { dm_err "AdGuardHome web interface is not reachable"; return 1; }
-	printf '%s' "$DM_FIRST_DEFAULTS" > "$DM_TMP/first.json"
-	dm_agh_api POST /control/dns_config "$DM_TMP/first.json" || dm_warn "AdGuardHome rejected the default DNS settings (HTTP $AGH_HTTP)"
-	dm_agh_api GET /control/dns_info || return 1
+agh_add_filters() {
+	agh_add_filter "AdGuardDNSFilter/filters/filter.txt" "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt" "AdGuard DNS filter"
+	agh_add_filter "anti-ad.net" "https://anti-ad.net/adguard.txt" "Anti-AD"
+}
+
+# stdin: dns_info of a fresh install; prints the default settings that are not in effect
+agh_first_defaults_ok() {
 	ucode -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
@@ -52,10 +41,40 @@ agh_fresh_install() {
 		if (length(d.bootstrap_dns ?? []) !== 2 || index(d.bootstrap_dns ?? [], "223.6.6.6") < 0) push(bad, "bootstrap_dns");
 		for (b in bad) print(b, " ");
 		exit(length(bad) ? 1 : 0);
-	' < "$DM_TMP/agh.body" > "$DM_TMP/first.missing" && dm_say "AdGuardHome: default DNS settings applied and verified" || dm_warn "AdGuardHome did not take these default settings: $(cat "$DM_TMP/first.missing")"
-	agh_add_filter "AdGuardDNSFilter/filters/filter.txt" "https://adguardteam.github.io/HostlistsRegistry/assets/filter_1.txt" "AdGuard DNS filter"
-	agh_add_filter "anti-ad.net" "https://anti-ad.net/adguard.txt" "Anti-AD"
+	'
+}
+
+agh_fresh_install() {
+	local conf bad
+	dm_agh_creds || { dm_agh_store_creds admin "$(dm_random_password)"; dm_agh_creds || dm_die "cannot generate the AdGuardHome password"; }
+	AGH_PORT=3000
+	printf '%s' "$DM_FIRST_DEFAULTS" > "$DM_TMP/first.json"
+	dm_agh_temp_configure "$AGH_PASS" 0.0.0.0 3000 0.0.0.0 53 "$DM_TMP/agh" "$DM_TMP/first.json" || return 1
+	bad=$(dm_agh_invariants_ok < "$DM_TMP/agh.body" 2>/dev/null) || { dm_err "the temporary AdGuardHome did not take the DNS invariants: ${bad:-unreadable dns_info}"; return 1; }
+	bad=$(agh_first_defaults_ok < "$DM_TMP/agh.body" 2>/dev/null) || { dm_err "the temporary AdGuardHome did not take the default DNS settings: ${bad:-unreadable dns_info}"; return 1; }
+	grep -qF -- "$DM_AGH_UPSTREAM" "$DM_TMP/agh/AdGuardHome.yaml" || { dm_err "the generated AdGuardHome configuration has no $DM_AGH_UPSTREAM"; return 1; }
+	conf=$(dm_agh_conf)
+	mkdir -p "$(dirname "$conf")"
+	( umask 077; cat "$DM_TMP/agh/AdGuardHome.yaml" > "$conf" )
+	chown "$(dm_agh_user):$(dm_agh_group)" "$conf"
+	chmod 0600 "$conf"
 	dm_say "AdGuardHome: installed with a random admin password stored in $DM_CRED_FILE"
+	[ "$DM_BOOTSTRAP" = 1 ] && return 0
+	# Only a terminal gets the password: through a pipe this output ends up in the syslog.
+	[ -t 1 ] && dm_say "AdGuardHome: web interface login: username '$AGH_USER', password '$AGH_PASS'"
+	"$DM_AGH_INIT" enable >/dev/null 2>&1
+	"$DM_AGH_INIT" restart >/dev/null 2>&1
+	dm_wait_running adguardhome 20 || { dm_err "AdGuardHome did not start - check: logread | grep AdGuardHome"; return 1; }
+	AGH_PORT=$(dm_agh_port)
+	dm_agh_wait_api 30 || { dm_err "AdGuardHome web interface is not reachable"; return 1; }
+	dm_agh_api GET /control/dns_info || { dm_warn "AdGuardHome did not report its DNS settings (HTTP $AGH_HTTP)"; return 1; }
+	agh_first_defaults_ok < "$DM_TMP/agh.body" > "$DM_TMP/first.missing" && dm_say "AdGuardHome: default DNS settings applied and verified" || dm_warn "AdGuardHome did not take these default settings: $(cat "$DM_TMP/first.missing")"
+	agh_add_filters
+}
+
+agh_defer() {
+	"$DM_AGH_INIT" enable >/dev/null 2>&1
+	dm_say "AdGuardHome: start deferred until the network is up; $DM_PENDING holds the setup to complete"
 }
 
 agh_apply_invariants() {
@@ -88,6 +107,7 @@ run() {
 	[ -x "$DM_AGH_BIN" ] || dm_die "$DM_AGH_BIN not found - is adguardhome installed?"
 	mkdir -p "$DM_RUN"
 	dm_tmpdir || dm_die "cannot create a temporary directory"
+	[ "$DM_BOOTSTRAP" = 1 ] && : > "$DM_PENDING"
 	conf=$(dm_agh_conf)
 
 	if [ ! -s "$conf" ]; then
@@ -95,9 +115,14 @@ run() {
 			dm_die "AdGuardHome is running without $conf - check /etc/config/adguardhome"
 		fi
 		agh_fresh_install || return 1
-	elif ! dm_running adguardhome; then
+		[ "$DM_BOOTSTRAP" = 1 ] && printf 'fresh\n' > "$DM_PENDING"
+	elif [ "$DM_BOOTSTRAP" != 1 ] && ! dm_running adguardhome; then
 		"$DM_AGH_INIT" restart >/dev/null 2>&1
 		dm_wait_running adguardhome 20 || dm_die "AdGuardHome is installed but not running - check: logread | grep AdGuardHome"
+	fi
+	if [ "$DM_BOOTSTRAP" = 1 ]; then
+		agh_defer
+		return 0
 	fi
 
 	AGH_PORT=$(dm_agh_port)
@@ -115,7 +140,9 @@ run() {
 		dm_agh_set_password "$pw" || dm_die "could not replace the default AdGuardHome password"
 		dm_say "AdGuardHome: default password replaced; the new one is stored in $DM_CRED_FILE"
 	fi
+	[ "$(cat "$DM_PENDING" 2>/dev/null)" = fresh ] && agh_add_filters
 	dm_say "AdGuardHome: upstream $DM_AGH_UPSTREAM enforced, no fallback resolvers"
+	rm -f "$DM_PENDING"
 }
 
 run
