@@ -1,4 +1,16 @@
 #!/bin/sh
 
-/usr/share/dns-manager/setup.sh all 2>&1 | logger -t dns-manager
+# Before netifd there is no network interface object: too early in the first boot for
+# AdGuardHome to start, so only the on-disk configuration is written and the start deferred.
+if ubus list 'network.interface.*' 2>/dev/null | grep -q .; then
+	# On a terminal the output stays there instead of the syslog, so the new AdGuardHome password
+	# can be seen; setup-agh.sh prints it only when its own stdout is a terminal.
+	if [ -t 1 ]; then
+		/usr/share/dns-manager/setup.sh all
+	else
+		/usr/share/dns-manager/setup.sh all 2>&1 | logger -t dns-manager
+	fi
+else
+	DM_BOOTSTRAP=1 /usr/share/dns-manager/setup.sh all 2>&1 | logger -t dns-manager
+fi
 exit 0

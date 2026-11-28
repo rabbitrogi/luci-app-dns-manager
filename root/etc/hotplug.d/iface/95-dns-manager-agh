@@ -1,0 +1,6 @@
+#!/bin/sh
+
+[ "$ACTION" = ifup ] || exit 0
+[ -f /etc/dns-manager/agh.pending ] || exit 0
+( sleep 15; exec /usr/share/dns-manager/agh-finalize.sh ) 2>&1 | logger -t dns-manager &
+exit 0
