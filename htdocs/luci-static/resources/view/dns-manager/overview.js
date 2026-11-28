@@ -25,11 +25,16 @@ var isIPv4 = function(s) {
 };
 
 var isIPv6 = function(s) {
-	return /^[0-9A-Fa-f:]+$/.test(s) && s.indexOf(':') >= 0;
+	return /^[0-9A-Fa-f:.]+$/.test(s) && s.indexOf(':') >= 0;
 };
 
+var isPort = function(s) {
+	return /^\d{1,5}$/.test(s) && parseInt(s, 10) >= 1 && parseInt(s, 10) <= 65535;
+};
+
+// Mirrors dm_parse_resolver in common.sh: IPv4, IPv4:port, bare IPv6, [IPv6] or [IPv6]:port.
 var validateResolvers = function(section_id, value) {
-	var parts, i, item, m;
+	var parts, i, item, host, port, idx;
 
 	if (!value)
 		return _('Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53');
@@ -40,16 +45,29 @@ var validateResolvers = function(section_id, value) {
 		if (item === '')
 			continue;
 
-		if ((m = item.match(/^\[(.+)\](?::\d+)?$/)) != null) {
-			if (!isIPv6(m[1]))
-				return _('Invalid IPv6 address: %s').format(m[1]);
-		}
-		else if (item.indexOf(':') >= 0) {
-			if (!isIPv6(item))
+		if (item.charAt(0) === '[') {
+			if (!/^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(item))
 				return _('Invalid IPv6 address: %s').format(item);
+
+			idx = item.indexOf(']');
+			host = item.slice(1, idx);
+			port = item.slice(idx + 1).replace(/^:/, '');
+			if (!isIPv6(host))
+				return _('Invalid IPv6 address: %s').format(item);
+			if (port !== '' && !isPort(port))
+				return _('Invalid port: %s').format(item);
+			continue;
 		}
-		else if (!isIPv4(item.split(':')[0])) {
-			return _('Invalid IP address: %s').format(item.split(':')[0]);
+
+		idx = item.indexOf(':');
+		host = (idx < 0) ? item : item.slice(0, idx);
+		port = (idx < 0) ? '' : item.slice(idx + 1);
+		if (isIPv4(host)) {
+			if (port !== '' && !isPort(port))
+				return _('Invalid port: %s').format(item);
+		}
+		else if (!isIPv6(item)) {
+			return _('Invalid IP address: %s').format(item);
 		}
 	}
 
@@ -125,17 +143,21 @@ return view.extend({
 			var customEl = self.buildCustomDomains(self.customContent);
 
 			self.pollFn = function() {
-				if (!document.getElementById('dm-dnp')) {
-					poll.remove(self.pollFn);
+				if (!document.body.contains(statusEl)) {
+					// Only stop once the view had been mounted: LuCI starts polling synchronously,
+					// before the returned element tree is attached to the document.
+					if (self._statusMounted)
+						poll.remove(self.pollFn);
 					return Promise.resolve();
 				}
+				self._statusMounted = true;
 				return callStatus().then(function(res) {
 					self.setDot('dm-dnp', res.dnp);
 					self.setDot('dm-agh', res.agh);
 					self.setRules(res);
 				}).catch(function() {});
 			};
-			poll.add(self.pollFn, 5);
+			setTimeout(function() { poll.add(self.pollFn, 5); }, 0);
 
 			return E('div', {}, [statusEl, actionEl, customEl, mapEl]);
 		});
