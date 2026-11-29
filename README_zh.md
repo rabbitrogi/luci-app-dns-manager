@@ -10,11 +10,13 @@
   ▼
 AdGuardHome (:53)            ← 广告过滤 + DNS 缓存 + 查询日志
   │                             同时自己应答局域网主机名（路由器、DHCP 客户端、/etc/hosts）
-  │
-  ▼  tcp://127.0.0.1:9053
-dnscrypt-proxy               ← 加密 DNS + 中国域名分流
-  ├─ 中国域名 → China DNS（china_dns，如 223.5.5.5:53, 223.6.6.6:53）
-  └─ 其它域名  → 加密 DoH / DNSCrypt 解析器
+  │                             并按域名分流（upstream_dns_file）
+  ├─ 中国域名 → 经 TCP 发往 China DNS（china_dns，如 223.5.5.5:53, 223.6.6.6:53），
+  │             一台不可用时自动换下一台
+  └─ 其它域名
+        │
+        ▼  tcp://127.0.0.1:9053
+     dnscrypt-proxy          ← 加密 DoH / DNSCrypt 解析器，不带任何转发规则
 
 dnsmasq                      ← 只保留 DHCP；DNS 监听与上游转发均已关闭
 ```
@@ -22,9 +24,10 @@ dnsmasq                      ← 只保留 DHCP；DNS 监听与上游转发均�
 ## 设计原则
 
 1. **绝不隐式使用 WAN（PPPoE / DHCP）下发的解析器。** 即使 `china_dns` 和所有加密解析器全部失效，整条链路也不会退回到它们：dnsmasq 设为 `port=0`、`noresolv=1`，dnscrypt-proxy 以 `ignore_system_dns = true` 运行，AdGuardHome 不配置 fallback，也不使用系统解析器做私网反向解析。如果你确实需要某个 WAN 下发的解析器（比如公司内网），请自己把它填进 `china_dns`。`dns-manager check` 会逐项验证。
-2. **AdGuardHome 只通过 HTTP API 配置**，不改写它的配置文件，也绝不替换已有配置。兼容 AdGuardHome 0.107.x 与 1.0.x。管理密码在安装时随机生成，保存在 `/etc/dns-manager/agh.password`（仅 root 可读）。
-3. **进入 dnscrypt-proxy 的一切都经过校验。** 域名必须像域名，解析器必须是 IP 字面量；过短或大部分是垃圾内容的列表（错误页、认证门户页）会被拒绝；新规则在替换旧规则之前，会先由一个临时 dnscrypt-proxy 实例试加载。
-4. **局域网主机名由 AdGuardHome 应答**——本机、DHCP 客户端和 `/etc/hosts`。本地域名下未知的名字只在局域网内应答，不会发给公共解析器。
+2. **分流由 AdGuardHome 完成，dnscrypt-proxy 只承载国外流量。** dnscrypt-proxy 每遇到一个未缓存的查询都要把转发规则从头扫到尾（x86_64 上 11 万条规则约 0.9 ms CPU、33 MB 内存），转发结果从不缓存，同一条规则里的多台服务器之间也没有故障转移。AdGuardHome 把名单放在 map 里，一台国内 DNS 挂了就换下一台，国内查询还少走一跳：x86_64 上实测每个未命中的国内查询 0.6 ms CPU（原为 1.4 ms），两台服务器中一台不可达期间失败数为 0。
+3. **AdGuardHome 只通过 HTTP API 配置**，不改写它的配置文件，也绝不替换已有配置。兼容 AdGuardHome 0.107.x 与 1.0.x。管理密码在安装时随机生成，保存在 `/etc/dns-manager/agh.password`（仅 root 可读）。
+4. **进入 AdGuardHome 的一切都经过校验。** 域名必须像域名，解析器必须是 IP 字面量；过短或大部分是垃圾内容的列表（错误页、认证门户页）会被拒绝。新的上游列表经 AdGuardHome 的 API 交给它加载；一旦被拒绝，立刻换回上一份——AdGuardHome 在一次被拒绝的重配置之后会停止应答。`dns-manager check` 还会各查询一个国内名字和一个国外名字，再从查询日志读回它们各自交给了哪个上游：光看设置看不出实际在用什么。
+5. **局域网主机名由 AdGuardHome 应答**——本机、DHCP 客户端和 `/etc/hosts`。本地域名下未知的名字只在局域网内应答，不会发给公共解析器。
 
 ## 系统要求
 
@@ -58,10 +61,10 @@ dns-manager setup
 
 | 命令 | 作用 |
 |---|---|
-| `dns-manager check` | 验证没有任何路径通向 WAN 下发的解析器 |
+| `dns-manager check` | 验证没有任何路径通向 WAN 下发的解析器，且国内、国外名字各走各的路 |
 | `dns-manager setup` | 应用全部设置（可重复执行） |
-| `dns-manager update` | 下载中国域名列表并重新生成转发规则 |
-| `dns-manager rules` | 用缓存的列表重新生成转发规则 |
+| `dns-manager update` | 下载中国域名列表并重新生成 AdGuardHome 上游 |
+| `dns-manager rules` | 用缓存的列表重新生成 AdGuardHome 上游并让它重新加载 |
 | `dns-manager local-names` | 把局域网主机名重新同步到 AdGuardHome |
 | `dns-manager warmup` | 立即预热 DNS 缓存 |
 | `dns-manager extract [N]` | 从 AdGuardHome 查询日志刷新预热列表 |
@@ -81,10 +84,10 @@ dns-manager setup
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
-| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | 逗号分隔的 `IP[:端口]`，用于中国域名列表中的所有域名 |
+| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | 逗号分隔的 `IP[:端口]`；中国域名列表中的每个域名、每台列出的服务器各生成一条 `tcp://` 上游 |
 | `chinalist_url` | GitHub 上的 pexcn/daily | 中国域名列表的 `http://` 或 `https://` 地址 |
 | `min_domains` | `10000` | 下载的列表有效域名少于此数即被拒绝 |
-| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | 首次开机时写入自定义列表 |
+| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | 自定义列表文件还不存在时写入其中 |
 | `top_domains_count` | `300` | 预热列表大小（每日刷新同样使用） |
 | `warmup_batch` | `20` | 预热时的并发查询数 |
 | `warmup_enabled` | `1` | WAN 就绪后预热缓存 |
@@ -92,7 +95,13 @@ dns-manager setup
 
 ### 如何选择 `china_dns`
 
-每一项都必须是 IP 字面量（可带端口），dnscrypt-proxy 不接受其它写法。在公司网络里通常应选内网解析器——只有它们能解析内网域名，并把内网域名加进自定义列表。家庭宽带上除非有特别理由，不要用运营商解析器：不少运营商的解析器会悄悄丢弃非 A 类型查询（TXT、HTTPS/TYPE65）。AdGuardHome 经 TCP 访问 dnscrypt-proxy，转发也走 TCP，所以列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。
+每一项都必须是 IP 字面量（可带端口），而且每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。
+
+AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UDP 上游只能收到不超过客户端在 EDNS0 里宣告的大小的应答（不带 EDNS 的客户端是 512 字节），服务器发来更大的应答就直接失败、不重试（[AdguardTeam/dnsproxy#524](https://github.com/AdguardTeam/dnsproxy/issues/524)，修复 PR #548 截至 2026 年 11 月尚未合并）。223.5.5.5 恰恰会发这种应答——`google.com TXT` 实测 1176 字节——走 UDP 的话，所有超过 512 字节的应答都会让不带 EDNS 的客户端解析失败。走 TCP 则任何大小都能完整到达；代价是每个未命中的国内查询多一个往返，命中缓存的重复查询则完全不受影响。
+
+每台列出的服务器都会成为每个域名的一条上游：两台服务器即具备故障转移，代价是 AdGuardHome 为名单占用的内存大致翻倍（每 11 万个域名、每台服务器约 65 MB）。内存紧张的设备只填一台。
+
+在公司网络里通常应选内网解析器——只有它们能解析内网域名，并把内网域名加进自定义列表。家庭宽带上除非有特别理由，不要用运营商解析器：不少运营商的解析器会悄悄丢弃非 A 类型查询（TXT、HTTPS/TYPE65）。
 
 ## 文件位置
 
@@ -103,7 +112,7 @@ dns-manager setup
 | `/etc/dns-manager/chinalist.txt` | 中国域名列表的缓存 |
 | `/etc/dns-manager/agh.password` | AdGuardHome 管理账号与密码：第一行用户名，第二行密码（`0600`，仅 root 可读） |
 | `/etc/dns-manager/agh.pending` | 仅在首次开机延后的 AdGuardHome 设置尚未完成时存在，完成后删除 |
-| `/etc/dnscrypt-proxy2/forwarding-rules.txt` | 生成的转发规则 |
+| AdGuardHome 配置文件旁的 `agh-upstreams.txt`（OpenWrt 25.12 上是 `/etc/adguardhome/`） | 生成的、由 AdGuardHome 加载的上游列表（`upstream_dns_file`）：先是加密上游，然后每个国内域名、每台服务器各一条；由 `dns-manager rules` 重新生成 |
 | `/etc/dns-warmup/top-domains.txt` | 预热列表 |
 
 ## 说明与限制
@@ -113,6 +122,15 @@ dns-manager setup
 - 本地域名下未知的名字会得到 AdGuardHome 的拦截应答（`0.0.0.0`），不会离开局域网。
 - LuCI 通过 HTTPS 访问时，浏览器会拦截以明文 HTTP 嵌入的 AdGuardHome 页面，请使用链接。
 - 和之前一样，AdGuardHome 不应答 AAAA 记录（`aaaa_disabled`）。
+- 上游列表放在 AdGuardHome 配置文件旁边，因为 OpenWrt 25.12 上的 AdGuardHome 运行在 procd jail 里，只能看到该目录（以及它的工作目录）。只要设置了这个文件，AdGuardHome 就完全无视 `upstream_dns` 设置，所以通用上游必须是文件里第一条非注释行。
+- dnscrypt-proxy 会丢弃所有超过 4096 字节的应答（2.1.15 的 `MaxDNSPacketSize`），因此应答更大的国外名字得不到回答，例如 `microsoft.com` 的 TXT 记录（4.7 KB）。这是 dnscrypt-proxy 的限制，与分流无关。
+
+## 从 0.3.x 升级
+
+- 中国域名分流从 dnscrypt-proxy 的转发规则搬到 AdGuardHome：设置会生成上游列表并让 AdGuardHome 加载，禁用 `dnscrypt-proxy.toml` 里的 `forwarding_rules`（该行保留为注释），重启 dnscrypt-proxy，并删除已无用的 `forwarding-rules.txt`。`forwarding_rules` 仍生效期间 `dns-manager check` 会报失败。
+- 国内 DNS 服务器由 AdGuardHome 直接经 TCP 访问，每个域名、每台服务器各一条上游。
+- 自定义列表不存在时重新用 `custom_domains` 写入（0.3.0 丢掉了这一步）。
+- AdGuardHome 的 `upstream_timeout` 设为 3 秒：一台国内 DNS 挂掉时，最多短暂卡一次就换下一台。
 
 ## 从 0.2.x 升级
 

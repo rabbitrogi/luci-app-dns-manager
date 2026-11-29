@@ -48,8 +48,9 @@ case "$1" in
 				json_init
 				if dm_running dnscrypt-proxy; then json_add_boolean dnp 1; else json_add_boolean dnp 0; fi
 				if dm_running adguardhome; then json_add_boolean agh 1; else json_add_boolean agh 0; fi
-				json_add_int rules "$(count_lines "$DM_RULES_FILE")"
-				json_add_string rules_dns "$(awk 'NF { sub(/^[^ \t]+[ \t]+/, ""); print; exit }' "$DM_RULES_FILE" 2>/dev/null)"
+				info=$(dm_upstreams_info "$(dm_upstreams_file)")
+				json_add_int rules "$(printf '%s\n' "$info" | sed -n 1p)"
+				json_add_string rules_dns "$(printf '%s\n' "$info" | sed -n 2p)"
 				json_add_int warmup_domains "$(count_lines "$DM_TOP_FILE")"
 				if [ -s "$DM_CRED_FILE" ]; then json_add_boolean agh_password_stored 1; else json_add_boolean agh_password_stored 0; fi
 				brief=$(check_brief)

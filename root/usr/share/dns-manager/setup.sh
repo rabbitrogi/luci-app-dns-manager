@@ -14,10 +14,24 @@ step_dnsmasq() {
 	dm_say "dnsmasq: DNS listener disabled, DHCP kept (port=0, noresolv=1)"
 }
 
+step_seeds() {
+	local seeds
+	[ -e "$DM_CUSTOM_FILE" ] && return 0
+	seeds=$(dm_get custom_domains "")
+	[ -n "$seeds" ] || return 0
+	mkdir -p "$DM_DIR"
+	# Unquoted on purpose: the option is a space separated list.
+	printf '%s\n' $seeds > "$DM_CUSTOM_FILE"
+	dm_say "custom domains: seeded with $seeds"
+}
+
+step_upstreams() {
+	SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh
+}
+
 step_dnscrypt() {
 	local changed=0
 	/usr/share/dns-manager/setup-dnscrypt.sh && changed=1
-	[ -s "$DM_RULES_FILE" ] || SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh || dm_warn "could not generate the forwarding rules"
 	if [ "$changed" = 1 ] || ! dm_running dnscrypt-proxy; then
 		"$DM_DNCRYPT_INIT" enable >/dev/null 2>&1
 		"$DM_DNCRYPT_INIT" restart >/dev/null 2>&1
@@ -26,6 +40,11 @@ step_dnscrypt() {
 		else
 			dm_err "dnscrypt-proxy did not start - check: logread | grep dnscrypt-proxy"
 		fi
+	fi
+	# left over from 0.3.x, read by nothing now
+	if [ -z "$(grep -E "^[[:space:]]*forwarding_rules[[:space:]]*=" "$DM_DNCRYPT_CONF")" ] && [ -f "$DM_LEGACY_RULES_FILE" ]; then
+		rm -f "$DM_LEGACY_RULES_FILE"
+		dm_say "dnscrypt-proxy: obsolete forwarding-rules.txt removed"
 	fi
 }
 
@@ -61,12 +80,17 @@ run() {
 	case "${1:-all}" in
 		dnsmasq) step_dnsmasq ;;
 		dnscrypt) step_dnscrypt ;;
+		upstreams) step_upstreams ;;
 		agh) /usr/share/dns-manager/setup-agh.sh ;;
 		names) DM_FORCE=1 /usr/share/dns-manager/local-names.sh ;;
 		warmup) step_warmup ;;
 		cron) step_cron ;;
 		all)
 			step_dnsmasq
+			step_seeds
+			# AdGuardHome takes over the China domains first; only then do the
+			# forwarding rules leave dnscrypt-proxy, which needs a restart.
+			step_upstreams || dm_warn "could not install the China upstreams"
 			step_dnscrypt
 			/usr/share/dns-manager/setup-agh.sh || dm_warn "AdGuardHome setup incomplete"
 			[ "$DM_BOOTSTRAP" = 1 ] || { [ "$DM_LOCAL_NAMES" = 1 ] && DM_FORCE=1 /usr/share/dns-manager/local-names.sh; }
@@ -74,7 +98,7 @@ run() {
 			step_cron
 			[ "$DM_BOOTSTRAP" = 1 ] || /usr/share/dns-manager/check.sh --brief
 			;;
-		*) dm_die "usage: setup.sh [all|dnsmasq|dnscrypt|agh|names|warmup|cron]" ;;
+		*) dm_die "usage: setup.sh [all|dnsmasq|dnscrypt|upstreams|agh|names|warmup|cron]" ;;
 	esac
 }
 

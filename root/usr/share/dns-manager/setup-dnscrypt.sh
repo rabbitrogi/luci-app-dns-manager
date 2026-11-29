@@ -24,6 +24,15 @@ set_key() {
 	fi
 }
 
+# $1: key that has to stay unused.  Its active line becomes a comment that keeps the value,
+# because a deleted line would be back as soon as anything sets the key again.
+comment_key() {
+	local line
+	line=$(grep -nE "^[[:space:]]*$1[[:space:]]*=" "$DM_DNCRYPT_CONF" | head -1 | cut -d: -f1)
+	[ -n "$line" ] || return 0
+	sed -i "${line}s|^[[:space:]]*$1[[:space:]]*=[[:space:]]*\(.*\)$|# dns-manager: disabled, China routing lives in AdGuardHome - $1 = \1|" "$DM_DNCRYPT_CONF"
+}
+
 run() {
 	local before first=0
 	[ -f "$DM_DNCRYPT_CONF" ] || dm_die "$DM_DNCRYPT_CONF not found - is dnscrypt-proxy2 installed?"
@@ -39,7 +48,6 @@ run() {
 		if grep -qE "^[[:space:]]*#[[:space:]]*lb_strategy[[:space:]]*=" "$DM_DNCRYPT_CONF"; then
 			set_key lb_strategy '"p5"'
 		fi
-		set_key forwarding_rules "\"$DM_RULES_FILE\""
 		[ "$(dm_toml_get cache_size)" = 4096 ] && set_key cache_size 16384
 		case "$(dm_toml_get bootstrap_resolvers)" in
 			*223.5.5.5*) ;;
@@ -50,7 +58,9 @@ run() {
 	fi
 
 	[ "$(dm_toml_get ignore_system_dns)" = true ] || set_key ignore_system_dns true
-	[ "$(dm_toml_get forwarding_rules | sed "s/[\"']//g")" = "$DM_RULES_FILE" ] || set_key forwarding_rules "\"$DM_RULES_FILE\""
+	# 0.3.x split the China domains here; AdGuardHome does that now, and a second split
+	# in dnscrypt-proxy would send the same query to the China resolvers twice.
+	[ -z "$(dm_toml_get forwarding_rules)" ] || comment_key forwarding_rules
 
 	[ "$(md5sum < "$DM_DNCRYPT_CONF")" = "$before" ] && { [ "$first" = 1 ] && dm_say "dnscrypt-proxy: configuration already compliant"; return 1; }
 	dm_say "dnscrypt-proxy: configuration written"

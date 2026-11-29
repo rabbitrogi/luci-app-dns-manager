@@ -8,7 +8,8 @@ DM_RUN="/tmp/dns-manager"
 DM_BASE_LIST="$DM_DIR/chinalist.txt"
 DM_CUSTOM_FILE="$DM_DIR/custom-chinalist.txt"
 DM_TOP_FILE="/etc/dns-warmup/top-domains.txt"
-DM_RULES_FILE="/etc/dnscrypt-proxy2/forwarding-rules.txt"
+DM_LEGACY_RULES_FILE="/etc/dnscrypt-proxy2/forwarding-rules.txt"
+DM_UPSTREAMS_NAME="agh-upstreams.txt"
 DM_DNCRYPT_CONF="/etc/dnscrypt-proxy2/dnscrypt-proxy.toml"
 DM_DNCRYPT_BIN="/usr/sbin/dnscrypt-proxy"
 DM_DNCRYPT_INIT="/etc/init.d/dnscrypt-proxy"
@@ -20,7 +21,6 @@ DM_DEFAULT_URL="https://raw.githubusercontent.com/pexcn/daily/gh-pages/chinalist
 DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
 DM_NAMES_BEGIN="# dns-manager:local-names begin"
 DM_NAMES_END="# dns-manager:local-names end"
-DM_SELFTEST_STAMP="sdns://AAAAAAAAAAAACzEyNy4wLjAuMTo5"
 DM_PENDING="$DM_DIR/agh.pending"
 DM_BOOTSTRAP="${DM_BOOTSTRAP:-0}"
 
@@ -280,6 +280,53 @@ dm_agh_port() {
 	printf '%s\n' "${port:-3000}"
 }
 
+# AdGuardHome reads the China upstream list itself, so it has to live where the
+# (jailed) AdGuardHome process can see it: next to its configuration file.
+dm_upstreams_file() {
+	printf '%s/%s\n' "$(dirname "$(dm_agh_conf)")" "$DM_UPSTREAMS_NAME"
+}
+
+# Prints three lines for the upstream file ($1): domain count, resolvers in china_dns
+# notation, number of general entries.  Resolvers are read from the entries of the first
+# domain (every domain has one entry per resolver).  Cached by mtime and size: 200k+ lines.
+dm_upstreams_info() {
+	local file="$1" cache="$DM_RUN/upstreams.info" key res rest
+	if [ ! -s "$file" ]; then
+		printf '0\n\n0\n'
+		return 0
+	fi
+	mkdir -p "$DM_RUN"
+	key="$(date -r "$file" +%s) $(wc -c < "$file")"
+	res=$(cat "$cache" 2>/dev/null)
+	if [ "${res%%|*}" != "$key" ]; then
+		res="$key|$(awk '
+			/^#/ || NF == 0 { next }
+			!/^\[/ { general++; next }
+			{
+				s = $0
+				sub(/^\[[^][]*\]/, "", s)
+				total++
+				if (r == 0) {
+					if (n > 0 && s == a[0]) r = n
+					else a[n++] = s
+				}
+			}
+			END {
+				if (r == 0) r = n
+				for (i = 0; i < r; i++) {
+					t = a[i]
+					sub(/^tcp:\/\//, "", t)
+					out = out (i ? ", " : "") t
+				}
+				printf "%d %s %d", (r ? total / r : 0), out, general
+			}' "$file")"
+		echo "$res" > "$cache"
+	fi
+	res="${res#*|}"
+	rest="${res#* }"
+	printf '%s\n' "${res%% *}" "${rest% *}" "${res##* }"
+}
+
 dm_agh_creds() {
 	AGH_USER="admin"
 	AGH_PASS=""
@@ -329,6 +376,27 @@ dm_wait_http() {
 }
 
 dm_agh_wait_api() { dm_wait_http "$AGH_PORT" "${1:-30}"; }
+
+# $1: upstream file.  Makes the running AdGuardHome read it again through its API and
+# report it back.  Returns 1 when AdGuardHome cannot be reached with the stored password
+# (it keeps running with the upstreams it has), 2 when it rejected the file or did not
+# report it.  Needs dm_tmpdir.
+dm_agh_reload_upstreams() {
+	local file="$1"
+	[ -n "$DM_TMP" ] || return 1
+	AGH_PORT=$(dm_agh_port)
+	dm_agh_wait_api 5 || { dm_err "AdGuardHome web interface is not reachable on 127.0.0.1:$AGH_PORT"; return 1; }
+	dm_agh_creds && dm_agh_login_ok || { dm_err "AdGuardHome password unknown (adguardhome-chpasswd <new-password> takes it over)"; return 1; }
+	printf '{"upstream_dns_file":"%s"}' "$file" > "$DM_TMP/upstreams.json"
+	dm_agh_api POST /control/dns_config "$DM_TMP/upstreams.json" || { dm_err "AdGuardHome rejected the upstream file (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/agh.body" | tr -d '\n')"; return 2; }
+	dm_agh_api GET /control/dns_info || return 2
+	ucode -D file="$file" -e '
+		import { readfile } from "fs";
+		let d = json(readfile("/dev/stdin"));
+		exit((d.upstream_dns_file ?? "") == file ? 0 : 1);
+	' < "$DM_TMP/agh.body" || { dm_err "AdGuardHome did not take $file as its upstream file"; return 2; }
+	return 0
+}
 
 dm_random_password() {
 	local pw="" i=0
@@ -411,8 +479,9 @@ dm_json_configure() {
 	'
 }
 
+# $1: the upstream file AdGuardHome has to use, "" when there is none.  stdin: dns_info.
 dm_agh_invariants_ok() {
-	ucode -D upstream="$DM_AGH_UPSTREAM" -e '
+	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="${1:-}" -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
 		let bad = [];
@@ -420,6 +489,7 @@ dm_agh_invariants_ok() {
 		if (length(general) != 1 || general[0] != upstream) push(bad, "general upstreams are " + sprintf("%J", general));
 		if (length(d.fallback_dns ?? []) > 0) push(bad, "fallback_dns is " + sprintf("%J", d.fallback_dns));
 		if (d.use_private_ptr_resolvers) push(bad, "use_private_ptr_resolvers is true");
+		if ((d.upstream_dns_file ?? "") != ufile) push(bad, "upstream_dns_file is " + sprintf("%J", d.upstream_dns_file ?? ""));
 		for (b in bad) print(b, "\n");
 		exit(length(bad) ? 1 : 0);
 	'

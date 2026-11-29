@@ -10,11 +10,13 @@ Client
   ▼
 AdGuardHome (:53)            ← ad blocking + DNS cache + query log
   │                             also answers LAN names itself (router, DHCP clients, /etc/hosts)
-  │
-  ▼  tcp://127.0.0.1:9053
-dnscrypt-proxy               ← encrypted DNS + China domain split routing
-  ├─ China domains → China DNS (china_dns, e.g. 223.5.5.5:53, 223.6.6.6:53)
-  └─ Other domains  → encrypted DoH / DNSCrypt resolvers
+  │                             and routes by domain name (upstream_dns_file)
+  ├─ China domains → China DNS over TCP (china_dns, e.g. 223.5.5.5:53, 223.6.6.6:53),
+  │                  falling back from one listed server to the next
+  └─ Other domains
+        │
+        ▼  tcp://127.0.0.1:9053
+     dnscrypt-proxy          ← encrypted DoH / DNSCrypt resolvers, no forwarding rules
 
 dnsmasq                      ← DHCP only; its DNS listener and upstream forwarding are disabled
 ```
@@ -22,9 +24,10 @@ dnsmasq                      ← DHCP only; its DNS listener and upstream forwar
 ## Design rules
 
 1. **The resolvers handed out by the WAN (PPPoE / DHCP) are never used implicitly.** Nothing in this chain falls back to them, even when `china_dns` and every encrypted resolver are down: dnsmasq gets `port=0` and `noresolv=1`, dnscrypt-proxy runs with `ignore_system_dns = true`, and AdGuardHome has no fallback resolvers and does not use the system resolver for private reverse lookups. If you *want* a WAN-assigned resolver (for example the company DNS inside an intranet), list it in `china_dns` yourself. `dns-manager check` verifies all of this.
-2. **AdGuardHome is configured through its HTTP API**, never by rewriting its config file, and an existing configuration is never replaced. Works with AdGuardHome 0.107.x and 1.0.x. The admin password is generated at install time and stored in `/etc/dns-manager/agh.password` (root only).
-3. **Nothing reaches dnscrypt-proxy unvalidated.** Domains must look like domains, resolvers must be IP literals, a list is rejected when it is too short or mostly garbage (error pages, captive portals), and new rules are test-loaded by a throwaway dnscrypt-proxy instance before they replace the old ones.
-4. **LAN host names are answered by AdGuardHome** — this router, its DHCP clients and `/etc/hosts`. Unknown names under the local domain are answered inside the LAN instead of being sent to a public resolver.
+2. **AdGuardHome does the split routing, dnscrypt-proxy only carries the foreign traffic.** dnscrypt-proxy matches its forwarding rules by scanning the whole list for every query that is not cached (about 0.9 ms of CPU per query for 112,000 rules on x86_64, and 33 MB of memory), never caches a forwarded answer and cannot fail over between the servers of one rule. AdGuardHome keeps the list in a map, tries the next listed China server when one is down, and the China queries skip one hop: measured on x86_64, 0.6 ms of CPU per uncached China query instead of 1.4 ms, with zero failures while one of the two servers was unreachable.
+3. **AdGuardHome is configured through its HTTP API**, never by rewriting its config file, and an existing configuration is never replaced. Works with AdGuardHome 0.107.x and 1.0.x. The admin password is generated at install time and stored in `/etc/dns-manager/agh.password` (root only).
+4. **Nothing reaches AdGuardHome unvalidated.** Domains must look like domains, resolvers must be IP literals, and a list is rejected when it is too short or mostly garbage (error pages, captive portals). A new upstream list is handed to AdGuardHome through its API, and when AdGuardHome rejects it the previous list goes back at once: after a rejected reconfiguration AdGuardHome stops answering. `dns-manager check` also asks for one China name and one foreign name and reads back from the query log which upstream answered each, because the settings alone do not show what is in use.
+5. **LAN host names are answered by AdGuardHome** — this router, its DHCP clients and `/etc/hosts`. Unknown names under the local domain are answered inside the LAN instead of being sent to a public resolver.
 
 ## Requirements
 
@@ -58,10 +61,10 @@ Command line:
 
 | Command | Effect |
 |---|---|
-| `dns-manager check` | verify that no path leads to the WAN-assigned resolvers |
+| `dns-manager check` | verify that no path leads to the WAN-assigned resolvers and that China and foreign names take the routes they should |
 | `dns-manager setup` | apply the whole setup (safe to repeat) |
-| `dns-manager update` | download the China domain list and regenerate the forwarding rules |
-| `dns-manager rules` | regenerate the forwarding rules from the cached list |
+| `dns-manager update` | download the China domain list and regenerate the AdGuardHome upstreams |
+| `dns-manager rules` | regenerate the AdGuardHome upstreams from the cached list and make AdGuardHome reload them |
 | `dns-manager local-names` | resync the LAN host names into AdGuardHome |
 | `dns-manager warmup` | warm the DNS cache now |
 | `dns-manager extract [N]` | refresh the warmup list from the AdGuardHome query log |
@@ -81,10 +84,10 @@ Without the password this app leaves AdGuardHome untouched: `dns-manager check` 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | comma separated `IP[:port]` list used for every domain in the China list |
+| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | comma separated `IP[:port]` list; every domain in the China list gets one `tcp://` upstream entry per listed server |
 | `chinalist_url` | pexcn/daily on GitHub | `http://` or `https://` URL of the China domain list |
 | `min_domains` | `10000` | a downloaded list with fewer valid domains is rejected |
-| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | seeds the custom list on first boot |
+| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | written into the custom list when that file does not exist yet |
 | `top_domains_count` | `300` | size of the warmup list (also used by the nightly refresh) |
 | `warmup_batch` | `20` | parallel queries while warming the cache |
 | `warmup_enabled` | `1` | warm the cache when the WAN comes up |
@@ -92,7 +95,13 @@ Without the password this app leaves AdGuardHome untouched: `dns-manager check` 
 
 ### Choosing `china_dns`
 
-Every entry must be an IP literal (optionally with a port) — dnscrypt-proxy rejects anything else. Inside a company network the internal resolvers are usually the right choice, because only they resolve the intranet names; add those names to the custom domain list. On a residential line, do not use the carrier resolvers unless you have a reason: many carriers silently drop non-A queries (TXT, HTTPS/TYPE65). AdGuardHome reaches dnscrypt-proxy over TCP, so forwarded queries use TCP too: every server you list must answer on TCP/53 (119.29.29.29 does not from many networks).
+Every entry must be an IP literal (optionally with a port), and every server has to answer on TCP/53 (119.29.29.29 does not from many networks).
+
+AdGuardHome asks these servers over TCP, and has to: its plain UDP upstreams only receive answers up to the size the client advertised in EDNS0 (512 bytes for a client without EDNS), and fail without a retry when a server sends more ([AdguardTeam/dnsproxy#524](https://github.com/AdguardTeam/dnsproxy/issues/524); the fix, PR #548, is not merged as of November 2026). 223.5.5.5 does send such answers — 1176 bytes for `google.com TXT` — so over UDP every answer above 512 bytes would break for clients without EDNS. Over TCP any size arrives. The price is one more round trip per uncached China query; the cache hides it for every repeat.
+
+Each listed server becomes one upstream entry per domain, so two servers give failover between them and roughly double the memory AdGuardHome needs for the list (about 65 MB per 112,000 domains and per server). On a device with little RAM, list one server.
+
+Inside a company network the internal resolvers are usually the right choice, because only they resolve the intranet names; add those names to the custom domain list. On a residential line, do not use the carrier resolvers unless you have a reason: many carriers silently drop non-A queries (TXT, HTTPS/TYPE65).
 
 ## What is stored where
 
@@ -103,7 +112,7 @@ Every entry must be an IP literal (optionally with a port) — dnscrypt-proxy re
 | `/etc/dns-manager/chinalist.txt` | cached copy of the China domain list |
 | `/etc/dns-manager/agh.password` | AdGuardHome admin credentials: user name on line 1, password on line 2 (`0600`, root only) |
 | `/etc/dns-manager/agh.pending` | only while the deferred first-boot setup of AdGuardHome is incomplete; removed once it completes |
-| `/etc/dnscrypt-proxy2/forwarding-rules.txt` | the generated forwarding rules |
+| `agh-upstreams.txt` next to the AdGuardHome configuration (`/etc/adguardhome/` on OpenWrt 25.12) | the generated upstream list AdGuardHome loads (`upstream_dns_file`): the encrypted upstream first, then one entry per China domain and server; regenerated by `dns-manager rules` |
 | `/etc/dns-warmup/top-domains.txt` | the warmup list |
 
 ## Notes and limitations
@@ -113,6 +122,15 @@ Every entry must be an IP literal (optionally with a port) — dnscrypt-proxy re
 - Unknown names under the local domain get AdGuardHome's blocked response (`0.0.0.0`) instead of leaving the LAN.
 - When LuCI is served over HTTPS the browser blocks the embedded AdGuardHome view (plain HTTP); use the link instead.
 - AdGuardHome answers no AAAA records (`aaaa_disabled`), as before.
+- The upstream list lives next to the AdGuardHome configuration because on OpenWrt 25.12 AdGuardHome runs in a procd jail that only sees that directory (and its work directory). While the file is set, AdGuardHome ignores its `upstream_dns` setting entirely; the general upstream therefore has to be the first non-comment line of the file.
+- dnscrypt-proxy drops every answer larger than 4096 bytes (`MaxDNSPacketSize` in 2.1.15), so foreign names with bigger answers get none — for example the TXT records of `microsoft.com` (4.7 KB). That is a dnscrypt-proxy limit and independent of the split routing.
+
+## Upgrading from 0.3.x
+
+- The China split moves from dnscrypt-proxy's forwarding rules to AdGuardHome. The setup generates the upstream list, makes AdGuardHome load it, disables `forwarding_rules` in `dnscrypt-proxy.toml` (the line stays as a comment), restarts dnscrypt-proxy and deletes the obsolete `forwarding-rules.txt`. `dns-manager check` reports a failure while `forwarding_rules` is still active.
+- AdGuardHome asks the `china_dns` servers over TCP itself, with one upstream entry per domain and server.
+- A missing custom list is seeded from `custom_domains` again (0.3.0 had lost this).
+- `upstream_timeout` of AdGuardHome is set to 3 seconds so that a dead China server costs at most one short stall before the next one is tried.
 
 ## Upgrading from 0.2.x
 

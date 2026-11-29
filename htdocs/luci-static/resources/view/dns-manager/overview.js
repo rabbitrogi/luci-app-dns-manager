@@ -108,7 +108,7 @@ return view.extend({
 		this.topCount = uci.get('dns-manager', 'main', 'top_domains_count') || '300';
 
 		var m = new form.Map('dns-manager', _('DNS Manager'),
-			_('dnscrypt-proxy forwarding + AdGuardHome + cache warmup'));
+			_('AdGuardHome split routing + dnscrypt-proxy encrypted upstream + cache warmup'));
 
 		var s = m.section(form.NamedSection, 'main', 'dns-manager', _('Basic Settings'));
 		s.anonymous = true;
@@ -117,7 +117,7 @@ return view.extend({
 		var o;
 
 		o = s.option(form.Value, 'china_dns', _('China DNS'),
-			_('Comma separated IP[:port] list. Queries for domains in the China list go there. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose; carriers often drop non-A queries (TXT, HTTPS/TYPE65). AdGuardHome reaches dnscrypt-proxy over TCP, so forwarded queries use TCP too: every server must answer on TCP/53 (119.29.29.29 does not from many networks).'));
+			_('Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks).'));
 		o.validate = validateResolvers;
 
 		o = s.option(form.Value, 'chinalist_url', _('Chinalist URL'));
@@ -240,7 +240,7 @@ return view.extend({
 				return;
 
 			ui.addTimeLimitedNotification(null,
-				E('p', {}, asText(_('DNS settings changed - regenerating forwarding rules from cached domain list...'))),
+				E('p', {}, asText(_('DNS settings changed - regenerating the China upstreams from the cached domain list...'))),
 				4000, 'info');
 
 			return callGenerate(1).then(function(res) {
@@ -250,7 +250,7 @@ return view.extend({
 				keys.forEach(function(k) { self._orig[k] = uci.get('dns-manager', 'main', k) || ''; });
 			}).catch(function(err) {
 				ui.addTimeLimitedNotification(null,
-					E('p', {}, asText(_('Rule regeneration failed: ') + (err.message || err))), 8000, 'error');
+					E('p', {}, asText(_('Upstream regeneration failed: ') + (err.message || err))), 8000, 'error');
 			});
 		});
 	},
@@ -280,7 +280,7 @@ return view.extend({
 		if (e) {
 			e.innerHTML = '';
 			e.appendChild(E('b', {}, asText(res.rules || 0)));
-			e.appendChild(document.createTextNode(' ' + _('rules')));
+			e.appendChild(document.createTextNode(' ' + _('domains')));
 		}
 
 		var norm = function(s) { return String(s || '').replace(/\s+/g, ''); };
@@ -293,7 +293,7 @@ return view.extend({
 				asText(_('Upstream: ') + (applied || '—'))));
 			if (applied && cur && norm(applied) !== norm(cur))
 				e2.appendChild(E('div', { 'style': 'color:#f44336;font-size:12px' },
-					asText(_('Differs from saved China DNS - Save & Apply regenerates the rules.'))));
+						asText(_('Differs from saved China DNS - Save & Apply regenerates the upstreams.'))));
 		}
 
 		var box = document.getElementById('dm-check');
@@ -339,7 +339,7 @@ return view.extend({
 				E('p', { 'id': 'dm-agh' }, [E('em', {}, asText(_('Loading...')))])
 			]),
 			E('div', { 'class': 'dm-c' }, [
-				E('h4', {}, asText(_('Forwarding Rules'))),
+				E('h4', {}, asText(_('China Upstreams'))),
 				E('p', { 'id': 'dm-rules' }, [E('em', {}, asText(_('Loading...')))]),
 				E('p', { 'id': 'dm-rules-dns', 'style': 'margin:0' }, [])
 			])

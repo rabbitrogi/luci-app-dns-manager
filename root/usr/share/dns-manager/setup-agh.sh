@@ -4,7 +4,16 @@ set -u
 . /usr/share/dns-manager/common.sh
 
 DM_ROTATE=0
-DM_FIRST_DEFAULTS='{"upstream_dns":["tcp://127.0.0.1:9053"],"bootstrap_dns":["223.5.5.5","223.6.6.6"],"fallback_dns":[],"use_private_ptr_resolvers":false,"disable_ipv6":true,"cache_size":33554432,"cache_ttl_min":600,"cache_ttl_max":86400,"cache_optimistic":true,"ratelimit":2000}'
+DM_UPSTREAMS_FILE=""
+DM_UPSTREAMS_WANTED=""
+
+# The DNS settings of a fresh install, applied through the API.  The upstream file belongs
+# to them only once it exists: pointed at a missing file, AdGuardHome cannot load upstreams.
+agh_first_defaults() {
+	printf '%s' '{"upstream_dns":["tcp://127.0.0.1:9053"],"bootstrap_dns":["223.5.5.5","223.6.6.6"],"fallback_dns":[],"use_private_ptr_resolvers":false,"disable_ipv6":true,"cache_size":33554432,"cache_ttl_min":600,"cache_ttl_max":86400,"cache_optimistic":true,"ratelimit":2000,"upstream_timeout":3'
+	[ -z "$DM_UPSTREAMS_WANTED" ] || printf ',"upstream_dns_file":"%s"' "$DM_UPSTREAMS_WANTED"
+	printf '}\n'
+}
 
 agh_add_filter() {
 	local attempt
@@ -29,7 +38,7 @@ agh_add_filters() {
 
 # stdin: dns_info of a fresh install; prints the default settings that are not in effect
 agh_first_defaults_ok() {
-	ucode -e '
+	ucode -D ufile="$DM_UPSTREAMS_WANTED" -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
 		let bad = [];
@@ -39,6 +48,7 @@ agh_first_defaults_ok() {
 		if (d.ratelimit !== 2000) push(bad, "ratelimit");
 		if (d.use_private_ptr_resolvers !== false) push(bad, "use_private_ptr_resolvers");
 		if (length(d.bootstrap_dns ?? []) !== 2 || index(d.bootstrap_dns ?? [], "223.6.6.6") < 0) push(bad, "bootstrap_dns");
+		if (length(ufile) > 0 && (d.upstream_dns_file ?? "") != ufile) push(bad, "upstream_dns_file");
 		for (b in bad) print(b, " ");
 		exit(length(bad) ? 1 : 0);
 	'
@@ -48,9 +58,9 @@ agh_fresh_install() {
 	local conf bad
 	dm_agh_creds || { dm_agh_store_creds admin "$(dm_random_password)"; dm_agh_creds || dm_die "cannot generate the AdGuardHome password"; }
 	AGH_PORT=3000
-	printf '%s' "$DM_FIRST_DEFAULTS" > "$DM_TMP/first.json"
+	agh_first_defaults > "$DM_TMP/first.json"
 	dm_agh_temp_configure "$AGH_PASS" 0.0.0.0 3000 0.0.0.0 53 "$DM_TMP/agh" "$DM_TMP/first.json" || return 1
-	bad=$(dm_agh_invariants_ok < "$DM_TMP/agh.body" 2>/dev/null) || { dm_err "the temporary AdGuardHome did not take the DNS invariants: ${bad:-unreadable dns_info}"; return 1; }
+	bad=$(dm_agh_invariants_ok "$DM_UPSTREAMS_WANTED" < "$DM_TMP/agh.body" 2>/dev/null) || { dm_err "the temporary AdGuardHome did not take the DNS invariants: ${bad:-unreadable dns_info}"; return 1; }
 	bad=$(agh_first_defaults_ok < "$DM_TMP/agh.body" 2>/dev/null) || { dm_err "the temporary AdGuardHome did not take the default DNS settings: ${bad:-unreadable dns_info}"; return 1; }
 	grep -qF -- "$DM_AGH_UPSTREAM" "$DM_TMP/agh/AdGuardHome.yaml" || { dm_err "the generated AdGuardHome configuration has no $DM_AGH_UPSTREAM"; return 1; }
 	conf=$(dm_agh_conf)
@@ -79,17 +89,24 @@ agh_defer() {
 
 agh_apply_invariants() {
 	dm_agh_api GET /control/dns_info || { dm_err "cannot read the AdGuardHome DNS settings (HTTP $AGH_HTTP)"; return 1; }
-	ucode -D upstream="$DM_AGH_UPSTREAM" -e '
+	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="$DM_UPSTREAMS_WANTED" -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
 		let up = [ upstream ];
 		let specific = filter(d.upstream_dns ?? [], (u) => index(u, "[/") == 0);
 		for (u in specific) push(up, u);
-		print(sprintf("%J", { upstream_dns: up, fallback_dns: [], use_private_ptr_resolvers: false }));
+		print(sprintf("%J", { upstream_dns: up, upstream_dns_file: ufile, fallback_dns: [], use_private_ptr_resolvers: false, upstream_timeout: 3 }));
 	' < "$DM_TMP/agh.body" > "$DM_TMP/invariants.json"
-	dm_agh_api POST /control/dns_config "$DM_TMP/invariants.json" || { dm_err "AdGuardHome rejected the DNS settings (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/agh.body" | tr -d '\n')"; return 1; }
+	if ! dm_agh_api POST /control/dns_config "$DM_TMP/invariants.json"; then
+		dm_err "AdGuardHome rejected the DNS settings (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/agh.body" | tr -d '\n')"
+		# A rejected reconfiguration leaves AdGuardHome without usable upstreams: put the
+		# encrypted upstream back at once, without the China split, rather than leave it dead.
+		printf '{"upstream_dns":["%s"],"upstream_dns_file":"","fallback_dns":[],"use_private_ptr_resolvers":false}' "$DM_AGH_UPSTREAM" > "$DM_TMP/recover.json"
+		dm_agh_api POST /control/dns_config "$DM_TMP/recover.json" && dm_warn "AdGuardHome runs with $DM_AGH_UPSTREAM for every domain until this is fixed" || dm_err "AdGuardHome DNS settings could not be restored"
+		return 1
+	fi
 	dm_agh_api GET /control/dns_info || return 1
-	dm_agh_invariants_ok < "$DM_TMP/agh.body" || { dm_err "AdGuardHome DNS settings could not be enforced"; return 1; }
+	dm_agh_invariants_ok "$DM_UPSTREAMS_WANTED" < "$DM_TMP/agh.body" || { dm_err "AdGuardHome DNS settings could not be enforced"; return 1; }
 }
 
 agh_resolve_creds() {
@@ -109,6 +126,8 @@ run() {
 	dm_tmpdir || dm_die "cannot create a temporary directory"
 	[ "$DM_BOOTSTRAP" = 1 ] && : > "$DM_PENDING"
 	conf=$(dm_agh_conf)
+	DM_UPSTREAMS_FILE=$(dm_upstreams_file)
+	[ -s "$DM_UPSTREAMS_FILE" ] && DM_UPSTREAMS_WANTED="$DM_UPSTREAMS_FILE"
 
 	if [ ! -s "$conf" ]; then
 		if dm_running adguardhome; then
@@ -141,7 +160,11 @@ run() {
 		dm_say "AdGuardHome: default password replaced; the new one is stored in $DM_CRED_FILE"
 	fi
 	[ "$(cat "$DM_PENDING" 2>/dev/null)" = fresh ] && agh_add_filters
-	dm_say "AdGuardHome: upstream $DM_AGH_UPSTREAM enforced, no fallback resolvers"
+	if [ -n "$DM_UPSTREAMS_WANTED" ]; then
+		dm_say "AdGuardHome: China domains from $DM_UPSTREAMS_WANTED, everything else via $DM_AGH_UPSTREAM, no fallback resolvers"
+	else
+		dm_say "AdGuardHome: upstream $DM_AGH_UPSTREAM enforced, no fallback resolvers (no China upstream file - run: dns-manager rules)"
+	fi
 	rm -f "$DM_PENDING"
 }
 

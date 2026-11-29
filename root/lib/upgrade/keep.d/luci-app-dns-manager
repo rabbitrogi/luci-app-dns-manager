@@ -1,4 +1,4 @@
 /etc/dns-manager/custom-chinalist.txt
+/etc/dns-manager/chinalist.txt
 /etc/dns-manager/agh.password
-/etc/dnscrypt-proxy2/forwarding-rules.txt
 /etc/dns-warmup/top-domains.txt

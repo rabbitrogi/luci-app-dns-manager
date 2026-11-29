@@ -10,8 +10,8 @@ msgstr ""
 msgid "DNS Manager"
 msgstr "DNS 管理"
 
-msgid "dnscrypt-proxy forwarding + AdGuardHome + cache warmup"
-msgstr "dnscrypt-proxy 转发分流 + AdGuardHome 广告过滤 + 缓存预热"
+msgid "AdGuardHome split routing + dnscrypt-proxy encrypted upstream + cache warmup"
+msgstr "AdGuardHome 分流 + dnscrypt-proxy 加密上游 + 缓存预热"
 
 msgid "Basic Settings"
 msgstr "基本设置"
@@ -19,8 +19,8 @@ msgstr "基本设置"
 msgid "China DNS"
 msgstr "中国 DNS"
 
-msgid "Comma separated IP[:port] list. Queries for domains in the China list go there. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose; carriers often drop non-A queries (TXT, HTTPS/TYPE65). AdGuardHome reaches dnscrypt-proxy over TCP, so forwarded queries use TCP too: every server must answer on TCP/53 (119.29.29.29 does not from many networks)."
-msgstr "逗号分隔的 IP[:端口] 列表，中国域名列表中的域名交给它解析。除非你在此显式填写，否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。运营商 DNS 常丢弃 TXT、HTTPS(TYPE65) 等非 A 类型查询。AdGuardHome 经 TCP 访问 dnscrypt-proxy，转发也走 TCP：列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。"
+msgid "Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks)."
+msgstr "逗号分隔的 IP[:端口] 列表，中国域名列表中的域名经 TCP 交给它解析，每个域名、每台服务器各一条上游。除非你在此显式填写，否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 经 TCP 访问这些服务器：它的 UDP 上游会丢弃超过客户端宣告大小的应答（AdguardTeam/dnsproxy#524），而国内 DNS 会返回这种应答。列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。"
 
 msgid "Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53"
 msgstr "请填写一个或多个 IP[:端口]，例如 223.5.5.5:53, 223.6.6.6:53"
@@ -61,20 +61,20 @@ msgstr "由 AdGuardHome 解析本机、DHCP 客户端和 /etc/hosts 中的主机
 msgid "Service Status"
 msgstr "服务状态"
 
-msgid "Forwarding Rules"
-msgstr "转发规则"
+msgid "China Upstreams"
+msgstr "中国域名上游"
 
 msgid "Loading..."
 msgstr "加载中..."
 
-msgid "rules"
-msgstr "条规则"
+msgid "domains"
+msgstr "个域名"
 
 msgid "Upstream: "
 msgstr "上游："
 
-msgid "Differs from saved China DNS - Save & Apply regenerates the rules."
-msgstr "与已保存的中国 DNS 不一致——保存并应用将自动重新生成规则。"
+msgid "Differs from saved China DNS - Save & Apply regenerates the upstreams."
+msgstr "与已保存的中国 DNS 不一致——保存并应用将自动重新生成上游。"
 
 msgid "Restart dnscrypt-proxy"
 msgstr "重启 dnscrypt-proxy"
@@ -145,8 +145,8 @@ msgstr "完成"
 msgid "Error: "
 msgstr "错误："
 
-msgid "DNS settings changed - regenerating forwarding rules from cached domain list..."
-msgstr "DNS 设置已变更——正在用缓存域名列表重新生成转发规则……"
+msgid "DNS settings changed - regenerating the China upstreams from the cached domain list..."
+msgstr "DNS 设置已变更——正在用缓存域名列表重新生成中国域名上游……"
 
-msgid "Rule regeneration failed: "
-msgstr "规则重新生成失败："
+msgid "Upstream regeneration failed: "
+msgstr "上游重新生成失败："

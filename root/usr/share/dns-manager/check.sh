@@ -9,6 +9,9 @@ DM_OK=0
 DM_NWARN=0
 DM_FAIL=0
 DM_MY_IPS=""
+DM_UPSTREAMS_FILE=$(dm_upstreams_file)
+DM_UPSTREAMS_WANTED=""
+[ -s "$DM_UPSTREAMS_FILE" ] && DM_UPSTREAMS_WANTED="$DM_UPSTREAMS_FILE"
 
 report() {
 	printf '[%s] %s: %s\n' "$1" "$2" "$3" >> "$DM_TMP/report"
@@ -95,8 +98,8 @@ check_dnscrypt() {
 	case "$v" in
 		*8.8.8.8*|*1.1.1.1*) report WARN "dnscrypt-proxy" "bootstrap resolvers are the stock ones: ${v##*=}" ;;
 	esac
-	v=$(toml_line forwarding_rules | tr -d "\"' ")
-	[ "$v" = "forwarding_rules=$DM_RULES_FILE" ] || report FAIL "dnscrypt-proxy" "forwarding_rules does not point to $DM_RULES_FILE"
+	v=$(toml_line forwarding_rules)
+	[ -z "$v" ] || report FAIL "dnscrypt-proxy" "forwarding_rules is active again ($v): China routing belongs to AdGuardHome - run: dns-manager setup"
 	if dm_running dnscrypt-proxy; then
 		report OK "dnscrypt-proxy" "running"
 	else
@@ -104,24 +107,31 @@ check_dnscrypt() {
 	fi
 }
 
-check_rules() {
-	local key res bad
-	if [ ! -s "$DM_RULES_FILE" ]; then
-		report FAIL "rules" "$DM_RULES_FILE is missing"
+check_upstreams() {
+	local key res bad info
+	if [ ! -s "$DM_UPSTREAMS_FILE" ]; then
+		report FAIL "upstreams" "$DM_UPSTREAMS_FILE is missing (run: dns-manager rules)"
 		return 0
 	fi
-	key="$(date -r "$DM_RULES_FILE" +%s) $(wc -c < "$DM_RULES_FILE")"
-	res=$(cat "$DM_RUN/rules.scan" 2>/dev/null)
+	key="$(date -r "$DM_UPSTREAMS_FILE" +%s) $(wc -c < "$DM_UPSTREAMS_FILE")"
+	res=$(cat "$DM_RUN/upstreams.scan" 2>/dev/null)
 	if [ "${res%%|*}" != "$key" ]; then
-		bad=$(awk 'NF < 2 || $1 ~ /[^a-z0-9._-]/ { bad++; next } { for (i = 2; i <= NF; i++) { r = $i; sub(/,$/, "", r); if (r !~ /^[0-9]+(\.[0-9]+){3}(:[0-9]+)?$/ && r !~ /^\[[0-9a-fA-F:]+\](:[0-9]+)?$/) { bad++; next } } } END { print bad + 0 }' "$DM_RULES_FILE")
+		bad=$(awk -v general="$DM_AGH_UPSTREAM" '
+			/^#/ || NF == 0 { next }
+			/^\[\/[a-z0-9._-]+\/\]tcp:\/\/(\[[0-9a-fA-F:]+\]|[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+):[0-9]+$/ { next }
+			$0 == general { gen++; next }
+			{ bad++ }
+			END { printf "%d %d", bad + 0, gen + 0 }' "$DM_UPSTREAMS_FILE")
 		res="$key|$bad"
-		echo "$res" > "$DM_RUN/rules.scan"
+		echo "$res" > "$DM_RUN/upstreams.scan"
 	fi
-	bad="${res#*|}"
-	if [ "$bad" = 0 ]; then
-		report OK "rules" "$(wc -l < "$DM_RULES_FILE") forwarding rules, all well-formed"
+	res="${res#*|}"
+	bad=${res%% *}
+	if [ "$bad" = 0 ] && [ "${res##* }" = 1 ]; then
+		info=$(dm_upstreams_info "$DM_UPSTREAMS_FILE")
+		report OK "upstreams" "$(printf '%s\n' "$info" | sed -n 1p) China domains -> $(printf '%s\n' "$info" | sed -n 2p) ($DM_UPSTREAMS_FILE), all lines well-formed"
 	else
-		report FAIL "rules" "$bad malformed lines in $DM_RULES_FILE"
+		report FAIL "upstreams" "$bad malformed lines, ${res##* } general entries instead of 1, in $DM_UPSTREAMS_FILE (run: dns-manager rules)"
 	fi
 }
 
@@ -146,14 +156,58 @@ check_agh() {
 	if dm_agh_creds && dm_agh_login_ok; then
 		if ! dm_agh_api GET /control/dns_info; then
 			report WARN "adguardhome" "cannot read the DNS settings (HTTP $AGH_HTTP)"
-		elif dm_agh_invariants_ok < "$DM_TMP/agh.body" > "$DM_TMP/inv.err"; then
-			report OK "adguardhome" "general upstream is $DM_AGH_UPSTREAM, no fallback resolvers, system resolvers unused"
+		elif dm_agh_invariants_ok "$DM_UPSTREAMS_WANTED" < "$DM_TMP/agh.body" > "$DM_TMP/inv.err"; then
+			report OK "adguardhome" "upstream $DM_AGH_UPSTREAM, China upstream file in use, no fallback resolvers, system resolvers unused"
 		else
 			report FAIL "adguardhome" "$(tr '\n' ';' < "$DM_TMP/inv.err")"
 		fi
 	else
 		report WARN "adguardhome" "password unknown, DNS settings unverified (adguardhome-chpasswd <new-password> takes it over)"
 	fi
+}
+
+# Asks AdGuardHome for one name under a China domain and one foreign name, then reads
+# from its query log which upstream answered each: the settings alone do not show that.
+# The random labels defeat the cache, a cached answer would report an older upstream.
+check_routing() {
+	local first cn_probe fx_probe res cn_up fx_up expected u ok_cn=0
+	[ -n "$DM_UPSTREAMS_WANTED" ] && dm_running adguardhome || return 0
+	dm_config
+	dm_agh_creds && dm_agh_login_ok || return 0
+	dm_normalize_dns "$DM_CHINA_DNS" || return 0
+	first=$(awk '/^\[\// { d = $0; sub(/^\[\//, "", d); sub(/\/\].*$/, "", d); print d; exit }' "$DM_UPSTREAMS_FILE")
+	[ -n "$first" ] || return 0
+	cn_probe="dm-check-$RANDOM.$first"
+	fx_probe="dm-check-$RANDOM.example"
+	dig @127.0.0.1 -p 53 -q "$cn_probe" A +time=3 +tries=1 >/dev/null 2>&1
+	dig @127.0.0.1 -p 53 -q "$fx_probe" A +time=5 +tries=1 >/dev/null 2>&1
+	sleep 1
+	dm_agh_api GET "/control/querylog?limit=40" || { report WARN "routing" "cannot read the AdGuardHome query log (HTTP $AGH_HTTP)"; return 0; }
+	res=$(ucode -D cn="$cn_probe" -D fx="$fx_probe" -e '
+		import { readfile } from "fs";
+		let d = json(readfile("/dev/stdin"));
+		let r = { cn: "", fx: "" };
+		for (e in (d.data ?? [])) {
+			let n = lc((e.question ?? {}).name ?? "");
+			if (n == cn) r.cn = e.upstream ?? "";
+			if (n == fx) r.fx = e.upstream ?? "";
+		}
+		print(r.cn, "\n", r.fx, "\n");
+	' < "$DM_TMP/agh.body" 2>/dev/null) || { report WARN "routing" "query log format not recognized, routing unverified"; return 0; }
+	cn_up=$(printf '%s\n' "$res" | sed -n 1p)
+	fx_up=$(printf '%s\n' "$res" | sed -n 2p)
+	if [ -z "$cn_up" ] || [ -z "$fx_up" ]; then
+		report WARN "routing" "the probes are not in the AdGuardHome query log (disabled?), routing unverified"
+		return 0
+	fi
+	expected=$(printf '%s\n' "$DM_DNS" | tr -d ' ' | tr ',' '\n' | sed 's|^|tcp://|')
+	for u in $expected; do
+		[ "$u" = "$cn_up" ] && ok_cn=1
+	done
+	[ "$ok_cn" = 1 ] || report FAIL "routing" "a China domain went to $cn_up instead of a China resolver - run: dns-manager setup"
+	[ "$fx_up" = "$DM_AGH_UPSTREAM" ] || report FAIL "routing" "a foreign domain went to $fx_up instead of $DM_AGH_UPSTREAM - run: dns-manager setup"
+	[ "$ok_cn" = 1 ] && [ "$fx_up" = "$DM_AGH_UPSTREAM" ] && report OK "routing" "China domains -> $cn_up, everything else -> $fx_up"
+	return 0
 }
 
 check_china_dns() {
@@ -211,8 +265,9 @@ run() {
 	check_dnsmasq
 	check_dhcp_options
 	check_dnscrypt
-	check_rules
+	check_upstreams
 	check_agh
+	check_routing
 	check_china_dns
 	check_resolv
 	check_names
