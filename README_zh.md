@@ -125,6 +125,16 @@ AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UD
 - 上游列表放在 AdGuardHome 配置文件旁边，因为 OpenWrt 25.12 上的 AdGuardHome 运行在 procd jail 里，只能看到该目录（以及它的工作目录）。只要设置了这个文件，AdGuardHome 就完全无视 `upstream_dns` 设置，所以通用上游必须是文件里第一条非注释行。
 - dnscrypt-proxy 会丢弃所有超过 4096 字节的应答（2.1.15 的 `MaxDNSPacketSize`），因此应答更大的国外名字得不到回答，例如 `microsoft.com` 的 TXT 记录（4.7 KB）。这是 dnscrypt-proxy 的限制，与分流无关。
 
+## 待修复的已知问题
+
+尚未修复、记在这里以免遗忘的问题：
+
+1. **DHCP 不下发 DNS 服务器。** dnsmasq 只有在监听 53 端口时才默认下发 DHCP option 6，而设置在关掉这个监听（`port=0`）之后并不添加该选项。因此在原始配置上，纯 IPv4 客户端拿不到解析器；双栈客户端不受影响，因为 odhcpd 仍会通过 IPv6 广播本路由器，这把问题掩盖了。自检也不会报告缺少 option 6。修复方向：给每个 DHCP 段添加 `dhcp_option '6,<局域网地址>'`，并让 `dns-manager check` 在缺失时报失败。
+2. **匿名的 DHCP 段被忽略。** `common.sh` 里的 `dm_dhcp_sections` 只匹配具名段（`config dhcp 'lan'`），不匹配 LuCI 通过"设置 DHCP 服务器"创建的匿名段。这些网段既不做 option 6 检查，路由器主机名也不同步。
+3. **cron 任务开机后不会重建。** 局域网主机名同步（每分钟）和每日提取只存在于 crontab 里，而 `setup.sh` 只写一次。只要 crontab 被替换——启动时还原 `/etc` 的容器、一份旧备份——它们就悄悄消失，新接入的 DHCP 客户端也不再能按名字解析。修复方向：开机时由 init 脚本补上，或用 dnsmasq 的租约事件取代每分钟的 cron。
+4. **`server_names` 列表需要重新测试。** 在一条移动线路上，`dnscry.pt-taipeh-ipv4` 完全不应答，其余 14 台都正常。`p5` 池里有一台死服务器，选中它时就要等一次超时。重新测试后精简 `setup-dnscrypt.sh` 里的列表。
+5. **dnscrypt-proxy 丢弃所有超过 4096 字节的应答**（见上面的限制）。上游认为这个上限是有意为之（[DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)），但丢弃时既不回应答也不记日志。在上游改变之前，出路只有自己编译并调大 `MaxDNSPacketSize`。
+
 ## 从 0.3.x 升级
 
 - 中国域名分流从 dnscrypt-proxy 的转发规则搬到 AdGuardHome：设置会生成上游列表并让 AdGuardHome 加载，禁用 `dnscrypt-proxy.toml` 里的 `forwarding_rules`（该行保留为注释），重启 dnscrypt-proxy，并删除已无用的 `forwarding-rules.txt`。`forwarding_rules` 仍生效期间 `dns-manager check` 会报失败。

@@ -125,6 +125,16 @@ Inside a company network the internal resolvers are usually the right choice, be
 - The upstream list lives next to the AdGuardHome configuration because on OpenWrt 25.12 AdGuardHome runs in a procd jail that only sees that directory (and its work directory). While the file is set, AdGuardHome ignores its `upstream_dns` setting entirely; the general upstream therefore has to be the first non-comment line of the file.
 - dnscrypt-proxy drops every answer larger than 4096 bytes (`MaxDNSPacketSize` in 2.1.15), so foreign names with bigger answers get none — for example the TXT records of `microsoft.com` (4.7 KB). That is a dnscrypt-proxy limit and independent of the split routing.
 
+## Open issues
+
+Known problems that are not fixed yet, listed here so that they are not forgotten:
+
+1. **DHCP hands out no DNS server.** dnsmasq only sends DHCP option 6 by default while it listens on port 53, and the setup does not add the option after disabling that listener (`port=0`). On a stock configuration IPv4-only clients therefore get no resolver; dual-stack clients are fine because odhcpd still advertises the router over IPv6, which hides the problem. The self-check does not flag a missing option 6 either. Fix: add `dhcp_option '6,<LAN address>'` to every DHCP section and make `dns-manager check` fail when it is missing.
+2. **Anonymous DHCP sections are ignored.** `dm_dhcp_sections` in `common.sh` matches named sections only (`config dhcp 'lan'`), not the anonymous ones LuCI creates through "Set up DHCP Server". Those networks get no option 6 check, and the router name is not synced for them.
+3. **The cron jobs are not recreated at boot.** The LAN-name sync (every minute) and the nightly extraction exist only in the crontab, which `setup.sh` writes once. Whenever the crontab is replaced — a container that restores `/etc` when it starts, an old backup — they vanish silently, and new DHCP clients stop being resolvable by name. Fix: add them from an init script at boot, or replace the one-minute cron with dnsmasq lease events.
+4. **The `server_names` list needs a re-test.** From a China Mobile line, `dnscry.pt-taipeh-ipv4` did not answer at all while the other 14 resolvers did. A dead server in the `p5` pool costs a timeout whenever it is picked. Test again and prune the list in `setup-dnscrypt.sh`.
+5. **dnscrypt-proxy drops every answer larger than 4096 bytes** (see the limitation above). Upstream considers the limit intentional ([DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)), but it drops such answers without a reply and without a log line. Until that changes, the way out is a build with a raised `MaxDNSPacketSize`.
+
 ## Upgrading from 0.3.x
 
 - The China split moves from dnscrypt-proxy's forwarding rules to AdGuardHome. The setup generates the upstream list, makes AdGuardHome load it, disables `forwarding_rules` in `dnscrypt-proxy.toml` (the line stays as a comment), restarts dnscrypt-proxy and deletes the obsolete `forwarding-rules.txt`. `dns-manager check` reports a failure while `forwarding_rules` is still active.
