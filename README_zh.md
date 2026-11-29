@@ -133,7 +133,7 @@ AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UD
 2. **匿名的 DHCP 段被忽略。** `common.sh` 里的 `dm_dhcp_sections` 只匹配具名段（`config dhcp 'lan'`），不匹配 LuCI 通过"设置 DHCP 服务器"创建的匿名段。这些网段既不做 option 6 检查，路由器主机名也不同步。
 3. **cron 任务开机后不会重建。** 局域网主机名同步（每分钟）和每日提取只存在于 crontab 里，而 `setup.sh` 只写一次。只要 crontab 被替换——启动时还原 `/etc` 的容器、一份旧备份——它们就悄悄消失，新接入的 DHCP 客户端也不再能按名字解析。修复方向：开机时由 init 脚本补上，或用 dnsmasq 的租约事件取代每分钟的 cron。
 4. **`server_names` 列表需要重新测试。** 在一条移动线路上，`dnscry.pt-taipeh-ipv4` 完全不应答，其余 14 台都正常。`p5` 池里有一台死服务器，选中它时就要等一次超时。重新测试后精简 `setup-dnscrypt.sh` 里的列表。
-5. **dnscrypt-proxy 丢弃所有超过 4096 字节的应答**（见上面的限制）。上游认为这个上限是有意为之（[DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)），但丢弃时既不回应答也不记日志。在上游改变之前，出路只有自己编译并调大 `MaxDNSPacketSize`。
+5. **dnscrypt-proxy 丢弃所有超过 4096 字节的应答**（见上面的限制）。上游认为这个上限是有意为之（[DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)），但丢弃时既不回应答也不记日志。在上游改变之前，出路只有自己编译并调大 `MaxDNSPacketSize`。关于静默丢弃的报告已经写好，但提不上去：上游仓库只接受已有贡献者的账号提交 issue。
 
 ## 从 0.3.x 升级
 
