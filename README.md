@@ -1,8 +1,12 @@
 # luci-app-dns-manager
 
-A unified LuCI application for managing DNS split-routing on OpenWrt, powered by [dnscrypt-proxy2](https://github.com/DNSCrypt/dnscrypt-proxy) and [AdGuardHome](https://github.com/AdguardTeam/AdGuardHome).
+A unified LuCI application for managing DNS split-routing on OpenWrt, powered by [dnscrypt-proxy2](https://github.com/DNSCrypt/dnscrypt-proxy) and [AdGuardHome](https://github.com/AdguardTeam/AdGuardHome), with the optional dnssplitter-ng package as an alternative split engine.
 
 ## Architecture
+
+The China split can live in one of two places, selected by `split_mode`.
+
+**Plan B (default, `split_mode=agh`)** — AdGuardHome routes by domain name:
 
 ```
 Client
@@ -14,25 +18,104 @@ AdGuardHome (:53)            ← ad blocking + DNS cache + query log
   ├─ China domains → China DNS over TCP (china_dns, e.g. 223.5.5.5:53, 223.6.6.6:53),
   │                  falling back from one listed server to the next
   └─ Other domains
-        │
-        ▼  tcp://127.0.0.1:9053
-     dnscrypt-proxy          ← encrypted DoH / DNSCrypt resolvers, no forwarding rules
+         │
+         ▼  tcp://127.0.0.1:9053
+      dnscrypt-proxy          ← encrypted DoH / DNSCrypt resolvers, no forwarding rules
 
 dnsmasq                      ← DHCP only; its DNS listener and upstream forwarding are disabled
 ```
 
+**Plan C (`split_mode=dnssplitter-ng`)** — the dnssplitter-ng package routes, AdGuardHome has one upstream:
+
+```
+Client
+  │
+  ▼
+AdGuardHome (:53)            ← ad blocking + DNS cache + query log, LAN names as above
+  │                             one upstream only, no per-domain rules, no upstream file
+  └─ everything
+         │
+         ▼  tcp://127.0.0.1:5353
+      dnssplitter-ng (mosdns) ← stateless forwarder on loopback, HTTP API on 127.0.0.1:5354
+      ├─ China list ────────→ china_dns of dnssplitter-ng (default 223.5.5.5:53, 223.6.6.6:53)
+      └─ everything else ───→ foreign_dns of dnssplitter-ng (default tcp://127.0.0.1:9053)
+                                  │
+                                  ▼
+                               dnscrypt-proxy
+
+dnsmasq                      ← DHCP only; its DNS listener and upstream forwarding are disabled
+```
+
+The two packages stay separate and talk only through configuration files, the command line and the DNS port: this one wires AdGuardHome and runs the self-check, dnssplitter-ng owns its own service, China list and updater.
+
 ## Design rules
 
 1. **The resolvers handed out by the WAN (PPPoE / DHCP) are never used implicitly.** Nothing in this chain falls back to them, even when `china_dns` and every encrypted resolver are down: dnsmasq gets `port=0` and `noresolv=1`, dnscrypt-proxy runs with `ignore_system_dns = true`, and AdGuardHome has no fallback resolvers and does not use the system resolver for private reverse lookups. If you *want* a WAN-assigned resolver (for example the company DNS inside an intranet), list it in `china_dns` yourself. `dns-manager check` verifies all of this.
-2. **AdGuardHome does the split routing, dnscrypt-proxy only carries the foreign traffic.** dnscrypt-proxy matches its forwarding rules by scanning the whole list for every query that is not cached (about 0.9 ms of CPU per query for 112,000 rules on x86_64, and 33 MB of memory), never caches a forwarded answer and cannot fail over between the servers of one rule. AdGuardHome keeps the list in a map, tries the next listed China server when one is down, and the China queries skip one hop: measured on x86_64, 0.6 ms of CPU per uncached China query instead of 1.4 ms, with zero failures while one of the two servers was unreachable.
+2. **AdGuardHome does the split routing, dnscrypt-proxy only carries the foreign traffic.** dnscrypt-proxy matches its forwarding rules by scanning the whole list for every query that is not cached (about 0.9 ms of CPU per query for 112,000 rules on x86_64, and 33 MB of memory), never caches a forwarded answer and cannot fail over between the servers of one rule. AdGuardHome keeps the list in a map, tries the next listed China server when one is down, and the China queries skip one hop: measured on x86_64, 0.6 ms of CPU per uncached China query instead of 1.4 ms, with zero failures while one of the two servers was unreachable. In plan C this moves to dnssplitter-ng (see below).
 3. **AdGuardHome is configured through its HTTP API**, never by rewriting its config file, and an existing configuration is never replaced. Works with AdGuardHome 0.107.x and 1.0.x. The admin password is generated at install time and stored in `/etc/dns-manager/agh.password` (root only).
-4. **Nothing reaches AdGuardHome unvalidated.** Domains must look like domains, resolvers must be IP literals, and a list is rejected when it is too short or mostly garbage (error pages, captive portals). A new upstream list is handed to AdGuardHome through its API, and when AdGuardHome rejects it the previous list goes back at once: after a rejected reconfiguration AdGuardHome stops answering. `dns-manager check` also asks for one China name and one foreign name and reads back from the query log which upstream answered each, because the settings alone do not show what is in use.
+4. **Nothing reaches AdGuardHome unvalidated.** Domains must look like domains, resolvers must be IP literals, and a list is rejected when it is too short or mostly garbage (error pages, captive portals). A new upstream list is handed to AdGuardHome through its API, and when AdGuardHome rejects it the previous list goes back at once: after a rejected reconfiguration AdGuardHome stops answering. `dns-manager check` also asks for one China name and one foreign name and proves where each went — in plan B from the AdGuardHome query log, in plan C from the counters of dnssplitter-ng — because the settings alone do not show what is in use.
 5. **LAN host names are answered by AdGuardHome** — this router, its DHCP clients and `/etc/hosts`. Unknown names under the local domain are answered inside the LAN instead of being sent to a public resolver.
+6. **AdGuardHome is never left without upstreams.** In plan C the dnssplitter-ng service has to answer before AdGuardHome is pointed at it, and the plan-B upstream file is deleted only after AdGuardHome runs with the plan C settings and they have been read back: while `upstream_dns_file` names a file AdGuardHome cannot load, it has no upstreams at all.
+
+## Routing modes
+
+| `split_mode` | Who routes | AdGuardHome upstream | China list lives in |
+|---|---|---|---|
+| `agh` (default; also when unset) | AdGuardHome, one `[/domain/]` entry per China domain and server | `tcp://127.0.0.1:9053` + the upstream file | this package (`chinalist_url`, `custom_domains`, `/etc/dns-manager/custom-chinalist.txt`) |
+| `dnssplitter-ng` | the dnssplitter-ng package (mosdns v5.3.4 as a stateless forwarder) | `tcp://127.0.0.1:5353` only, no upstream file | dnssplitter-ng (its own `chinalist_url`, `custom_domains`, `/etc/dnssplitter-ng/custom-chinalist.txt`) |
+
+Anything else in `split_mode` counts as `agh`: `dns-manager setup` warns and runs plan B, `dns-manager check` reports `FAIL` for `split_mode`.
+
+### Plan C: what it changes, and what it needs
+
+Plan B keeps 112,000 per-domain upstream rules inside AdGuardHome (224,000 lines for two resolvers), which costs it 113 MB of RSS (measured). The dnssplitter-ng package does the same split in a separate, stateless mosdns process that measured 29 MB of RSS on the same router; AdGuardHome then only caches, filters and forwards. Both packages are maintained together but shipped separately, so plan C needs the **dnssplitter-ng** package installed (it is not a dependency of this one):
+
+```sh
+apk add dnssplitter-ng        # or opkg, or build it from the same feed
+```
+
+In plan C AdGuardHome is held to these settings: `upstream_dns` is exactly `["tcp://127.0.0.1:5353"]` (the `listen` address of dnssplitter-ng, always over TCP for the same reason as the China resolvers in plan B), `upstream_dns_file` is empty, `fallback_dns` is empty, `use_private_ptr_resolvers` is false, `bootstrap_dns` as in plan B. `/etc/adguardhome/agh-upstreams.txt` is removed once that is in effect. The settings of this package that are plan-B only — `chinalist_url`, `custom_domains`, `/etc/dns-manager/custom-chinalist.txt` — are unused in plan C; the China list, its download URL and the custom entries are configured in dnssplitter-ng.
+
+### Switching between the modes
+
+Switch to plan C:
+
+```sh
+uci set dns-manager.main.split_mode=dnssplitter-ng
+uci commit dns-manager
+dns-manager setup
+```
+
+Switch back to plan B:
+
+```sh
+uci set dns-manager.main.split_mode=agh
+uci commit dns-manager
+dns-manager setup
+```
+
+`dns-manager setup` is safe to repeat and does the whole switch in the right order. To plan C it enables and starts the dnssplitter-ng service, generates `/etc/dnssplitter-ng/china.list` from the cached base list when it is missing (with `dnssplitter-ng rules`), waits until the listener answers, and only then reconfigures AdGuardHome and removes the upstream file. To plan B it regenerates the upstream file, makes AdGuardHome load it, and leaves dnssplitter-ng running (stop it yourself if you no longer want it: `/etc/init.d/dnssplitter-ng stop`). If dnssplitter-ng is not installed or does not answer, the switch stops before AdGuardHome is touched and says so; AdGuardHome keeps its previous upstreams.
+
+In LuCI the same happens after **Save & Apply** on the `split_mode` field (see below).
+
+### What `dns-manager check` verifies in each mode
+
+| Check | Plan B | Plan C |
+|---|---|---|
+| dnsmasq, DHCP option 6, dnscrypt-proxy, router resolver, local names | same in both modes | same in both modes |
+| `split_mode` | — (only an unknown value fails) | — (only an unknown value fails) |
+| `upstreams` | the upstream file exists and every line is well-formed | replaced by `dnssplitter-ng`: package installed, service running as a procd instance, listener answers on its address, `china.list` has at least 1000 entries, and `dnssplitter-ng check --no-live` has no `FAIL` (its first `[FAIL]` line becomes the reason) |
+| `adguardhome` | `upstream tcp://127.0.0.1:9053`, China upstream file in use, no fallback resolvers, system resolvers unused | `upstream tcp://127.0.0.1:5353 (dnssplitter-ng)`, no China upstream file, no fallback resolvers, system resolvers unused |
+| `routing` | one China name and one foreign name are asked through `:53` and the AdGuardHome query log shows which upstream answered each | the same two probes, then the `mosdns_forward_query_total` counters of dnssplitter-ng must each have gone up by exactly one (`forward_china` for the China name, `forward_foreign` for the other); the query log is useless here (AdGuardHome has one upstream) and nothing is blackholed (AdGuardHome caches SERVFAIL). An unreachable metrics API or any other count is a `WARN`, not a `FAIL` |
+| `china_dns` | `china_dns` of this package, plus the WAN-DNS overlap warning | `china_dns` of dnssplitter-ng, reported as `china_dns (dnssplitter-ng)`, plus the same overlap warning |
+
+The summary line `ok=N warn=N fail=N` and the exit code (0 when nothing failed) are the same in both modes.
 
 ## Requirements
 
 - OpenWrt 23.05 or later (tested on 25.12.6)
 - `dnscrypt-proxy2`, `adguardhome`, `curl`, `bind-dig`, `ucode`
+- for plan C only: `dnssplitter-ng` (which pulls in `mosdns`)
 
 ## Installation
 
@@ -48,23 +131,25 @@ The setup is idempotent: it only changes what differs from the design above.
 
 On a fresh first boot the setup runs before any network interface exists, too early for AdGuardHome to start, so it runs in two phases:
 
-1. **Early boot.** If AdGuardHome has no configuration yet, a temporary AdGuardHome instance generates it through its install API and takes the DNS settings (upstream `tcp://127.0.0.1:9053`, no fallback resolvers, system resolver unused for private reverse lookups) before the file is put in place. The real AdGuardHome is enabled but not started, and `/etc/dns-manager/agh.pending` records that the setup is incomplete. For a fresh install the marker holds `fresh`, which makes the second phase try to subscribe the initial filter lists (AdGuard DNS filter, Anti-AD).
+1. **Early boot.** If AdGuardHome has no configuration yet, a temporary AdGuardHome instance generates it through its install API and takes the DNS settings (upstream `tcp://127.0.0.1:9053` — or `tcp://127.0.0.1:5353` in plan C — no fallback resolvers, system resolver unused for private reverse lookups) before the file is put in place. The real AdGuardHome is enabled but not started, and `/etc/dns-manager/agh.pending` records that the setup is incomplete. For a fresh install the marker holds `fresh`, which makes the second phase try to subscribe the initial filter lists (AdGuard DNS filter, Anti-AD).
 2. **Network up.** When an interface comes up, a hotplug script waits 15 seconds and runs the rest in the background: the normal AdGuardHome setup, a resync of the LAN host names and the self-check. It tries up to three times, 15 seconds apart; the marker is removed only when an attempt succeeds. Subscribing the two filter lists is best effort: when the WAN is not ready or a download fails, the setup only logs a warning, which blocks neither the DNS setup nor the removal of the marker. Add the lists later in the AdGuardHome web interface if that happens.
 
 While the marker exists, `dns-manager check` reports `FAIL` for AdGuardHome (`setup is still pending from the first boot`). This is normal right after a fresh flash and clears by itself. If it does not, run `dns-manager setup` by hand: it runs the second phase and removes the marker. On a system that is already up and running there is nothing to defer: both phases run at once and no marker is written.
 
 ## Usage
 
-Open **Services → DNS Manager** in LuCI. The page shows the service state, the result of the self-check, the actions (update the domain list, extract the top domains, warm the cache, restart the services), the custom domain list and the settings. Sessions with write access to DNS Manager also get an **Open AdGuardHome** button, which opens AdGuardHome in a new tab and signs you in automatically (see below).
+Open **Services → DNS Manager** in LuCI. The page shows the routing mode in effect, the service state, the result of the self-check, the actions (update the domain list, extract the top domains, warm the cache, restart the services), the custom domain list and the settings. Sessions with write access to DNS Manager also get an **Open AdGuardHome** button, which opens AdGuardHome in a new tab and signs you in automatically (see below).
+
+The **Routing Mode** setting (`split_mode`) is the first field of the form. Changing it and pressing **Save & Apply** runs the whole `dns-manager setup` for the new mode — the page says so next to the field, since this reconfigures AdGuardHome: in plan C AdGuardHome is switched to the single dnssplitter-ng upstream and the plan-B upstream file is removed, in plan B the upstream file is regenerated and loaded. The **China DNS** and **Chinalist URL** fields are only shown in plan B, because in plan C dnssplitter-ng has its own `china_dns` and downloads its own list. In plan C the custom domain editor is replaced by a one-line hint that the China list is configured in dnssplitter-ng, with a link to the dnssplitter-ng page when its LuCI app (`luci-app-dnssplitter-ng`) is installed. The status area names the mode the router is actually running, which may lag behind an unsaved change in the form. The **Update Domain List** button and `dns-manager update` / `rules` go to dnssplitter-ng in plan C.
 
 Command line:
 
 | Command | Effect |
 |---|---|
 | `dns-manager check` | verify that no path leads to the WAN-assigned resolvers and that China and foreign names take the routes they should |
-| `dns-manager setup` | apply the whole setup (safe to repeat) |
-| `dns-manager update` | download the China domain list and regenerate the AdGuardHome upstreams |
-| `dns-manager rules` | regenerate the AdGuardHome upstreams from the cached list and make AdGuardHome reload them |
+| `dns-manager setup` | apply the whole setup (safe to repeat); this is also the mode switch |
+| `dns-manager update` | plan B: download the China domain list and regenerate the AdGuardHome upstreams; plan C: `dnssplitter-ng update` |
+| `dns-manager rules` | plan B: regenerate the AdGuardHome upstreams from the cached list and make AdGuardHome reload them; plan C: `dnssplitter-ng rules` |
 | `dns-manager local-names` | resync the LAN host names into AdGuardHome |
 | `dns-manager warmup` | warm the DNS cache now |
 | `dns-manager extract [N]` | refresh the warmup list from the AdGuardHome query log |
@@ -84,10 +169,11 @@ Without the password this app leaves AdGuardHome untouched: `dns-manager check` 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | comma separated `IP[:port]` list; every domain in the China list gets one `tcp://` upstream entry per listed server |
-| `chinalist_url` | pexcn/daily on GitHub | `http://` or `https://` URL of the China domain list |
+| `split_mode` | `agh` | `agh`: AdGuardHome routes by domain name (plan B); `dnssplitter-ng`: the dnssplitter-ng package routes (plan C, needs that package). Any other value is treated as `agh` with a warning from `setup` and a `FAIL` from `check` |
+| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | plan B only: comma separated `IP[:port]` list; every domain in the China list gets one `tcp://` upstream entry per listed server. In plan C the China resolvers are `china_dns` of dnssplitter-ng |
+| `chinalist_url` | pexcn/daily on GitHub | plan B only: `http://` or `https://` URL of the China domain list. In plan C dnssplitter-ng downloads its own list |
 | `min_domains` | `10000` | a downloaded list with fewer valid domains is rejected |
-| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | written into the custom list when that file does not exist yet |
+| `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | plan B only: written into the custom list when that file does not exist yet |
 | `top_domains_count` | `300` | size of the warmup list (also used by the nightly refresh) |
 | `warmup_batch` | `20` | parallel queries while warming the cache |
 | `warmup_enabled` | `1` | warm the cache when the WAN comes up |
@@ -99,9 +185,9 @@ Every entry must be an IP literal (optionally with a port), and every server has
 
 AdGuardHome asks these servers over TCP, and has to: its plain UDP upstreams only receive answers up to the size the client advertised in EDNS0 (512 bytes for a client without EDNS), and fail without a retry when a server sends more ([AdguardTeam/dnsproxy#524](https://github.com/AdguardTeam/dnsproxy/issues/524); the fix, PR #548, is not merged as of November 2026). 223.5.5.5 does send such answers — 1176 bytes for `google.com TXT` — so over UDP every answer above 512 bytes would break for clients without EDNS. Over TCP any size arrives. The price is one more round trip per uncached China query; the cache hides it for every repeat.
 
-Each listed server becomes one upstream entry per domain, so two servers give failover between them and roughly double the memory AdGuardHome needs for the list (about 65 MB per 112,000 domains and per server). On a device with little RAM, list one server.
+Each listed server becomes one upstream entry per domain, so two servers give failover between them and roughly double the memory AdGuardHome needs for the list (about 65 MB per 112,000 domains and per server). On a device with little RAM, list one server — or use plan C, where AdGuardHome carries no list at all.
 
-Inside a company network the internal resolvers are usually the right choice, because only they resolve the intranet names; add those names to the custom domain list. On a residential line, do not use the carrier resolvers unless you have a reason: many carriers silently drop non-A queries (TXT, HTTPS/TYPE65).
+Inside a company network the internal resolvers are usually the right choice, because only they resolve the intranet names; add those names to the custom domain list (in plan C: to `/etc/dnssplitter-ng/custom-chinalist.txt`). On a residential line, do not use the carrier resolvers unless you have a reason: many carriers silently drop non-A queries (TXT, HTTPS/TYPE65).
 
 ## What is stored where
 
@@ -112,8 +198,10 @@ Inside a company network the internal resolvers are usually the right choice, be
 | `/etc/dns-manager/chinalist.txt` | cached copy of the China domain list |
 | `/etc/dns-manager/agh.password` | AdGuardHome admin credentials: user name on line 1, password on line 2 (`0600`, root only) |
 | `/etc/dns-manager/agh.pending` | only while the deferred first-boot setup of AdGuardHome is incomplete; removed once it completes |
-| `agh-upstreams.txt` next to the AdGuardHome configuration (`/etc/adguardhome/` on OpenWrt 25.12) | the generated upstream list AdGuardHome loads (`upstream_dns_file`): the encrypted upstream first, then one entry per China domain and server; regenerated by `dns-manager rules` |
+| `agh-upstreams.txt` next to the AdGuardHome configuration (`/etc/adguardhome/` on OpenWrt 25.12) | plan B: the generated upstream list AdGuardHome loads (`upstream_dns_file`): the encrypted upstream first, then one entry per China domain and server; regenerated by `dns-manager rules`. Removed by the switch to plan C |
 | `/etc/dns-warmup/top-domains.txt` | the warmup list |
+
+The files of plan C belong to dnssplitter-ng (`/etc/config/dnssplitter-ng`, `/etc/dnssplitter-ng/china.list`, `/etc/dnssplitter-ng/custom-chinalist.txt`); see its README.
 
 ## Notes and limitations
 
@@ -124,6 +212,7 @@ Inside a company network the internal resolvers are usually the right choice, be
 - AdGuardHome answers no AAAA records (`aaaa_disabled`), as before.
 - The upstream list lives next to the AdGuardHome configuration because on OpenWrt 25.12 AdGuardHome runs in a procd jail that only sees that directory (and its work directory). While the file is set, AdGuardHome ignores its `upstream_dns` setting entirely; the general upstream therefore has to be the first non-comment line of the file.
 - dnscrypt-proxy drops every answer larger than 4096 bytes (`MaxDNSPacketSize` in 2.1.15), so foreign names with bigger answers get none — for example the TXT records of `microsoft.com` (4.7 KB). That is a dnscrypt-proxy limit and independent of the split routing.
+- In plan C the self-check proves the routing from the counters of dnssplitter-ng, which count every query the router itself sends too: run `dns-manager check` in a quiet moment when the `routing` line reports `WARN` with "background traffic?".
 
 ## Open issues
 
@@ -134,6 +223,13 @@ Known problems that are not fixed yet, listed here so that they are not forgotte
 3. **The cron jobs are not recreated at boot.** The LAN-name sync (every minute) and the nightly extraction exist only in the crontab, which `setup.sh` writes once. Whenever the crontab is replaced — a container that restores `/etc` when it starts, an old backup — they vanish silently, and new DHCP clients stop being resolvable by name. Fix: add them from an init script at boot, or replace the one-minute cron with dnsmasq lease events.
 4. **The `server_names` list needs a re-test.** From a China Mobile line, `dnscry.pt-taipeh-ipv4` did not answer at all while the other 14 resolvers did. A dead server in the `p5` pool costs a timeout whenever it is picked. Test again and prune the list in `setup-dnscrypt.sh`.
 5. **dnscrypt-proxy drops every answer larger than 4096 bytes** (see the limitation above). Upstream considers the limit intentional ([DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)), but it drops such answers without a reply and without a log line. Until that changes, the way out is a build with a raised `MaxDNSPacketSize`. A report about the silent drop is written but could not be filed: the upstream repository only accepts issues from prior contributors.
+
+## Upgrading from 0.4.x
+
+- Nothing changes until you switch: with `split_mode` unset or `agh` every script behaves as in 0.4.x.
+- `split_mode` selects where the China split lives (see "Routing modes"). Plan C needs the dnssplitter-ng package; the switch is `uci set dns-manager.main.split_mode=dnssplitter-ng; uci commit dns-manager; dns-manager setup`, back is the same with `agh`.
+- `dns-manager update` and `dns-manager rules` go to dnssplitter-ng in plan C; `chinalist_url`, `custom_domains` and `/etc/dns-manager/custom-chinalist.txt` are plan-B settings then.
+- The LuCI page gets the **Routing Mode** field, a mode indicator, and in plan C a hint instead of the custom domain editor.
 
 ## Upgrading from 0.3.x
 
@@ -153,6 +249,7 @@ Known problems that are not fixed yet, listed here so that they are not forgotte
 
 - **[dnscrypt-proxy2](https://github.com/DNSCrypt/dnscrypt-proxy)** by Frank Denis
 - **[AdGuardHome](https://github.com/AdguardTeam/AdGuardHome)** by AdGuard
+- **dnssplitter-ng** around **mosdns** — the plan C split engine (optional, a separate package)
 - **[pexcn/daily](https://github.com/pexcn/daily)** — China domain lists
 - **[anti-AD](https://anti-ad.net)** — Chinese ad blocking list
 
