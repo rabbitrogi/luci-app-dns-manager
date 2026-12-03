@@ -19,6 +19,16 @@ DM_CRED_FILE="$DM_DIR/agh.password"
 DM_DEFAULT_CHINA_DNS="223.5.5.5:53, 223.6.6.6:53"
 DM_DEFAULT_URL="https://raw.githubusercontent.com/pexcn/daily/gh-pages/chinalist/chinalist.txt"
 DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
+# Plan C (split_mode=dnssplitter-ng): the dnssplitter-ng package does the China split
+# and AdGuardHome sends everything to it.  The two packages only talk through these
+# paths, the CLI and the DNS port.
+DM_SPLIT_MODE="agh"
+DM_SPLIT_BIN="/usr/bin/dnssplitter-ng"
+DM_SPLIT_INIT="/etc/init.d/dnssplitter-ng"
+DM_SPLIT_LIST="/etc/dnssplitter-ng/china.list"
+DM_SPLIT_UPSTREAM="tcp://127.0.0.1:5353"
+DM_SPLIT_API="127.0.0.1:5354"
+DM_SPLIT_CHINA_DNS=""
 DM_NAMES_BEGIN="# dns-manager:local-names begin"
 DM_NAMES_END="# dns-manager:local-names end"
 DM_PENDING="$DM_DIR/agh.pending"
@@ -71,6 +81,26 @@ dm_get() {
 	printf '%s\n' "${v:-$2}"
 }
 
+# split_mode is agh unless it is exactly dnssplitter-ng; anything else counts as agh
+# and is warned about here (check.sh reports it as a failure on the raw value).
+dm_split_mode() {
+	local v
+	v=$(dm_get split_mode agh)
+	case "$v" in
+		agh|dnssplitter-ng) DM_SPLIT_MODE="$v" ;;
+		*) DM_SPLIT_MODE="agh"; dm_warn "unknown split_mode '$v', using agh (expected agh or dnssplitter-ng)" ;;
+	esac
+}
+
+# The engine's listen address as AdGuardHome has to spell it: always tcp://, because
+# dnsproxy reads a UDP reply into a buffer sized by the client's advertised EDNS size
+# (dnsproxy#524), the same reason plan B forces tcp for its general upstream.
+dm_split_upstream() {
+	local listen
+	listen=$(uci -q get dnssplitter-ng.main.listen)
+	DM_SPLIT_UPSTREAM="tcp://${listen:-127.0.0.1:5353}"
+}
+
 dm_config() {
 	DM_CHINA_DNS=$(dm_get china_dns "$DM_DEFAULT_CHINA_DNS")
 	DM_URL=$(dm_get chinalist_url "$DM_DEFAULT_URL")
@@ -79,6 +109,54 @@ dm_config() {
 	DM_WARMUP_BATCH=$(dm_uint "$(dm_get warmup_batch 20)" 20 500)
 	DM_WARMUP_ENABLED=$(dm_get warmup_enabled 1)
 	DM_LOCAL_NAMES=$(dm_get local_names 1)
+	dm_split_mode
+	DM_SPLIT_CHINA_DNS=$(dm_get_split china_dns "$DM_DEFAULT_CHINA_DNS")
+	DM_SPLIT_API=$(uci -q get dnssplitter-ng.main.api_listen)
+	DM_SPLIT_API="${DM_SPLIT_API:-127.0.0.1:5354}"
+	DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
+	[ "$DM_SPLIT_MODE" = dnssplitter-ng ] && dm_split_upstream && DM_AGH_UPSTREAM="$DM_SPLIT_UPSTREAM"
+	return 0
+}
+
+# $1: option of dnssplitter-ng.main, $2: default.
+dm_get_split() {
+	local v
+	v=$(uci -q get "dnssplitter-ng.main.$1")
+	[ -n "$v" ] || v="$2"
+	printf '%s\n' "$v"
+}
+
+# The dnssplitter-ng package is installed: its CLI and its init script.
+dm_split_installed() { [ -x "$DM_SPLIT_BIN" ] && [ -x "$DM_SPLIT_INIT" ]; }
+
+# Plan C: enable and start the dnssplitter-ng service, generate its list when missing
+# (mosdns refuses to start without one) and wait until the listener answers.  Every
+# caller that points AdGuardHome at the engine goes through here first.
+dm_split_ready() {
+	dm_split_installed || { dm_err "dnssplitter-ng is not installed ($DM_SPLIT_BIN, $DM_SPLIT_INIT) - install it or set split_mode=agh"; return 1; }
+	"$DM_SPLIT_INIT" enable >/dev/null 2>&1
+	dm_running dnssplitter-ng || "$DM_SPLIT_INIT" start >/dev/null 2>&1
+	[ -s "$DM_SPLIT_LIST" ] || "$DM_SPLIT_BIN" rules
+	dm_split_answers && { dm_say "dnssplitter-ng: answering on ${DM_SPLIT_UPSTREAM#tcp://}"; return 0; }
+	dm_err "dnssplitter-ng did not start answering on ${DM_SPLIT_UPSTREAM#tcp://} - check: logread | grep dnssplitter-ng"
+	return 1
+}
+
+# The engine's listener answers a query on its listen address (any rcode counts).
+# Bounded wait, integer seconds: BusyBox sleep has no fractions.
+dm_split_answers() {
+	local listen host port i=0
+	listen="${DM_SPLIT_UPSTREAM#tcp://}"
+	host="${listen%:*}"
+	port="${listen##*:}"
+	host="${host#[}"
+	host="${host%}"
+	while [ "$i" -lt "${1:-15}" ]; do
+		dig @"$host" -p "$port" -q localhost A +time=1 +tries=1 >/dev/null 2>&1 && return 0
+		i=$((i + 1))
+		sleep 1
+	done
+	return 1
 }
 
 dm_dhcp_sections() {
@@ -480,13 +558,17 @@ dm_json_configure() {
 }
 
 # $1: the upstream file AdGuardHome has to use, "" when there is none.  stdin: dns_info.
+# In plan C the per-domain entries are gone altogether: AdGuardHome has exactly one
+# upstream, the dnssplitter-ng listener, and no upstream file.
 dm_agh_invariants_ok() {
-	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="${1:-}" -e '
+	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="${1:-}" -D split="$DM_SPLIT_MODE" -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
 		let bad = [];
-		let general = filter(d.upstream_dns ?? [], (u) => index(u, "[/") != 0);
+		let ups = d.upstream_dns ?? [];
+		let general = filter(ups, (u) => index(u, "[/") != 0);
 		if (length(general) != 1 || general[0] != upstream) push(bad, "general upstreams are " + sprintf("%J", general));
+		if (split == "dnssplitter-ng" && length(ups) != 1) push(bad, "per-domain upstream entries are still in place: " + sprintf("%J", filter(ups, (u) => index(u, "[/") == 0)));
 		if (length(d.fallback_dns ?? []) > 0) push(bad, "fallback_dns is " + sprintf("%J", d.fallback_dns));
 		if (d.use_private_ptr_resolvers) push(bad, "use_private_ptr_resolvers is true");
 		if ((d.upstream_dns_file ?? "") != ufile) push(bad, "upstream_dns_file is " + sprintf("%J", d.upstream_dns_file ?? ""));

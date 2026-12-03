@@ -29,6 +29,10 @@ step_upstreams() {
 	SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh
 }
 
+step_split() {
+	dm_split_ready
+}
+
 step_dnscrypt() {
 	local changed=0
 	/usr/share/dns-manager/setup-dnscrypt.sh && changed=1
@@ -80,25 +84,42 @@ run() {
 	case "${1:-all}" in
 		dnsmasq) step_dnsmasq ;;
 		dnscrypt) step_dnscrypt ;;
-		upstreams) step_upstreams ;;
+		upstreams)
+			if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+				dm_split_installed || dm_die "dnssplitter-ng is not installed - install it or set split_mode=agh"
+				exec "$DM_SPLIT_BIN" rules
+			fi
+			step_upstreams
+			;;
+		split) step_split ;;
 		agh) /usr/share/dns-manager/setup-agh.sh ;;
 		names) DM_FORCE=1 /usr/share/dns-manager/local-names.sh ;;
 		warmup) step_warmup ;;
 		cron) step_cron ;;
 		all)
 			step_dnsmasq
-			step_seeds
-			# AdGuardHome takes over the China domains first; only then do the
-			# forwarding rules leave dnscrypt-proxy, which needs a restart.
-			step_upstreams || dm_warn "could not install the China upstreams"
-			step_dnscrypt
-			/usr/share/dns-manager/setup-agh.sh || dm_warn "AdGuardHome setup incomplete"
+			if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+				# AdGuardHome is switched to the engine only once it answers; the early
+				# boot phase starts nothing, it only writes what the deferred setup needs.
+				if [ "$DM_BOOTSTRAP" != 1 ]; then
+					step_split || { dm_err "split_mode=dnssplitter-ng needs the dnssplitter-ng service; AdGuardHome was left as it is"; exit 1; }
+				fi
+				step_dnscrypt
+				/usr/share/dns-manager/setup-agh.sh || dm_warn "AdGuardHome setup incomplete"
+			else
+				step_seeds
+				# AdGuardHome takes over the China domains first; only then do the
+				# forwarding rules leave dnscrypt-proxy, which needs a restart.
+				step_upstreams || dm_warn "could not install the China upstreams"
+				step_dnscrypt
+				/usr/share/dns-manager/setup-agh.sh || dm_warn "AdGuardHome setup incomplete"
+			fi
 			[ "$DM_BOOTSTRAP" = 1 ] || { [ "$DM_LOCAL_NAMES" = 1 ] && DM_FORCE=1 /usr/share/dns-manager/local-names.sh; }
 			step_warmup
 			step_cron
 			[ "$DM_BOOTSTRAP" = 1 ] || /usr/share/dns-manager/check.sh --brief
 			;;
-		*) dm_die "usage: setup.sh [all|dnsmasq|dnscrypt|upstreams|agh|names|warmup|cron]" ;;
+		*) dm_die "usage: setup.sh [all|dnsmasq|dnscrypt|upstreams|split|agh|names|warmup|cron]" ;;
 	esac
 }
 

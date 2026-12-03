@@ -12,6 +12,10 @@ DM_MY_IPS=""
 DM_UPSTREAMS_FILE=$(dm_upstreams_file)
 DM_UPSTREAMS_WANTED=""
 [ -s "$DM_UPSTREAMS_FILE" ] && DM_UPSTREAMS_WANTED="$DM_UPSTREAMS_FILE"
+# An unknown split_mode is reported as a failure; everything below runs as plan B then.
+DM_SPLIT_RAW=$(dm_get split_mode agh)
+dm_config
+[ "$DM_SPLIT_MODE" = dnssplitter-ng ] && DM_UPSTREAMS_WANTED=""
 
 report() {
 	printf '[%s] %s: %s\n' "$1" "$2" "$3" >> "$DM_TMP/report"
@@ -135,6 +139,44 @@ check_upstreams() {
 	fi
 }
 
+check_split() {
+	local n out summary first
+	if ! dm_split_installed; then
+		report FAIL "dnssplitter-ng" "not installed ($DM_SPLIT_BIN, $DM_SPLIT_INIT): split_mode=dnssplitter-ng needs the package - install it or uci set dns-manager.main.split_mode=agh"
+		return 0
+	fi
+	if dm_running dnssplitter-ng; then
+		report OK "dnssplitter-ng" "service running"
+	else
+		report FAIL "dnssplitter-ng" "service not running - run: /etc/init.d/dnssplitter-ng start"
+	fi
+	if dm_split_answers 1; then
+		report OK "dnssplitter-ng" "listener answers on ${DM_SPLIT_UPSTREAM#tcp://}"
+	else
+		report FAIL "dnssplitter-ng" "nothing answers on ${DM_SPLIT_UPSTREAM#tcp://}"
+	fi
+	if [ -s "$DM_SPLIT_LIST" ]; then
+		n=$(grep -cv '^#' "$DM_SPLIT_LIST")
+		if [ "$n" -ge 1000 ]; then
+			report OK "dnssplitter-ng" "$DM_SPLIT_LIST: $n domains"
+		else
+			report FAIL "dnssplitter-ng" "$DM_SPLIT_LIST has only $n domains (run: dnssplitter-ng rules)"
+		fi
+	else
+		report FAIL "dnssplitter-ng" "$DM_SPLIT_LIST is missing (run: dnssplitter-ng rules)"
+	fi
+	out=$("$DM_SPLIT_BIN" check --no-live 2>&1)
+	summary=$(printf '%s\n' "$out" | grep -E '^ok=[0-9]+ warn=[0-9]+ fail=[0-9]+$' | tail -1)
+	first=$(printf '%s\n' "$out" | grep -m1 '^\[FAIL\]')
+	if [ -n "$summary" ] && [ "${summary##*fail=}" = 0 ]; then
+		report OK "dnssplitter-ng" "self-check $summary"
+	elif [ -n "$summary" ]; then
+		report FAIL "dnssplitter-ng" "self-check $summary: $first"
+	else
+		report FAIL "dnssplitter-ng" "self-check produced no summary line: $(printf '%s\n' "$out" | tail -1)"
+	fi
+}
+
 check_agh() {
 	local legacy
 	[ -f "$DM_PENDING" ] && report FAIL "adguardhome" "setup is still pending from the first boot ($DM_PENDING); it completes once the network is up"
@@ -157,12 +199,73 @@ check_agh() {
 		if ! dm_agh_api GET /control/dns_info; then
 			report WARN "adguardhome" "cannot read the DNS settings (HTTP $AGH_HTTP)"
 		elif dm_agh_invariants_ok "$DM_UPSTREAMS_WANTED" < "$DM_TMP/agh.body" > "$DM_TMP/inv.err"; then
-			report OK "adguardhome" "upstream $DM_AGH_UPSTREAM, China upstream file in use, no fallback resolvers, system resolvers unused"
+			if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+				report OK "adguardhome" "upstream $DM_SPLIT_UPSTREAM (dnssplitter-ng), no China upstream file, no fallback resolvers, system resolvers unused"
+			else
+				report OK "adguardhome" "upstream $DM_AGH_UPSTREAM, China upstream file in use, no fallback resolvers, system resolvers unused"
+			fi
 		else
 			report FAIL "adguardhome" "$(tr '\n' ';' < "$DM_TMP/inv.err")"
 		fi
 	else
 		report WARN "adguardhome" "password unknown, DNS settings unverified (adguardhome-chpasswd <new-password> takes it over)"
+	fi
+}
+
+# The engine's forwarder counters from one read of its metrics, as
+# "<China total> <China upstreams> <foreign total>": mosdns_forward_query_total summed over the
+# upstreams of forward_china, the number of those upstreams, and the sum for forward_foreign.
+# Prints nothing when the metrics endpoint cannot be read.
+dm_split_counters() {
+	local body
+	body=$(curl -s -m 3 "http://$DM_SPLIT_API/metrics") || return 1
+	[ -n "$body" ] || return 1
+	printf '%s\n' "$body" | awk '
+		index($0, "mosdns_forward_query_total{") != 1 { next }
+		index($0, "tag=\"forward_china\"") { c += $NF; k++ }
+		index($0, "tag=\"forward_foreign\"") { f += $NF }
+		END { printf "%d %d %d\n", c + 0, k + 0, f + 0 }'
+}
+
+# Plan C: AdGuardHome knows one upstream only, so its query log cannot show the split,
+# and a blackhole is not an option either (AdGuardHome caches SERVFAIL).  The engine's
+# own counters can: a China probe through AdGuardHome must move the China counter, a
+# foreign probe the foreign counter.  The counters are read right before and right after
+# each probe - mosdns counts a query when it sends it upstream, before AdGuardHome sees
+# the answer - so only traffic inside those few milliseconds can distort them: a counter
+# that did not move is a failure, any other extra is reported as background traffic.  The
+# China counter grows by the number of China upstreams per lookup, because the engine
+# sends every China lookup to all of them at once and keeps the first answer.
+check_routing_split() {
+	local first cn_probe fx_probe cn0 k fx0 cn1 fx1 cn2 fx2 cn_d fx_d
+	dm_running dnssplitter-ng && dm_running adguardhome || return 0
+	# A domain AdGuardHome's filters leave alone; a blocked one is answered locally and
+	# never reaches the engine.
+	first=$(awk '$0 == "qq.com" { print; exit }' "$DM_SPLIT_LIST")
+	[ -n "$first" ] || first=$(awk '!/^#/ && NF && $0 !~ /^full:/ { print; exit }' "$DM_SPLIT_LIST")
+	[ -n "$first" ] || return 0
+	set -- $(dm_split_counters) || { report WARN "routing" "cannot read the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics, routing unverified"; return 0; }
+	cn0=$1
+	k=$2
+	fx0=$3
+	cn_probe="dm-check-$RANDOM.$first"
+	fx_probe="dm-check-$RANDOM.example"
+	dig @127.0.0.1 -p 53 -q "$cn_probe" A +time=5 +tries=1 >/dev/null 2>&1
+	set -- $(dm_split_counters) || { report WARN "routing" "the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics stopped answering, routing unverified"; return 0; }
+	cn1=$1
+	fx1=$3
+	dig @127.0.0.1 -p 53 -q "$fx_probe" A +time=5 +tries=1 >/dev/null 2>&1
+	set -- $(dm_split_counters) || { report WARN "routing" "the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics stopped answering, routing unverified"; return 0; }
+	cn2=$1
+	fx2=$3
+	cn_d=$((cn1 - cn0))
+	fx_d=$((fx2 - fx1))
+	if [ "$cn_d" -eq 0 ] || [ "$fx_d" -eq 0 ]; then
+		report FAIL "routing" "the China probe moved the China counter by $cn_d and the foreign probe moved the foreign counter by $fx_d (AdGuardHome may bypass dnssplitter-ng) - run: dns-manager setup"
+	elif [ "$cn_d" -eq "$k" ] && [ "$fx_d" -eq 1 ]; then
+		report OK "routing" "China domains -> dnssplitter-ng -> China resolvers, everything else -> dnssplitter-ng -> tcp://127.0.0.1:9053 (by mosdns counters)"
+	else
+		report WARN "routing" "the China probe moved the China counter by $cn_d and the foreign probe by $fx_d; expected +$k and +1 exactly (background traffic or a wrong upstream)"
 	fi
 }
 
@@ -211,19 +314,23 @@ check_routing() {
 }
 
 check_china_dns() {
-	local w overlap=""
+	local w overlap="" source="china_dns"
 	dm_config
+	if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+		source="china_dns (dnssplitter-ng)"
+		DM_CHINA_DNS="$DM_SPLIT_CHINA_DNS"
+	fi
 	if ! dm_normalize_dns "$DM_CHINA_DNS"; then
-		report FAIL "china_dns" "$DM_DNS_ERROR"
+		report FAIL "$source" "$DM_DNS_ERROR"
 		return 0
 	fi
-	report OK "china_dns" "$DM_DNS"
+	report OK "$source" "$DM_DNS"
 	for w in $(wan_dns); do
 		case ", $DM_DNS," in
 			*", $w:"*|*", [$w]"*) overlap="$overlap $w" ;;
 		esac
 	done
-	[ -z "$overlap" ] || report WARN "china_dns" "contains WAN-assigned resolvers ($overlap ): fine only when configured on purpose"
+	[ -z "$overlap" ] || report WARN "$source" "contains WAN-assigned resolvers ($overlap ): fine only when configured on purpose"
 }
 
 check_resolv() {
@@ -262,12 +369,24 @@ run() {
 	mkdir -p "$DM_RUN"
 	dm_tmpdir || dm_die "cannot create a temporary directory"
 	: > "$DM_TMP/report"
+	case "$DM_SPLIT_RAW" in
+		agh|dnssplitter-ng) ;;
+		*) report FAIL "split_mode" "unknown split_mode '$DM_SPLIT_RAW' (expected agh or dnssplitter-ng); checked as agh" ;;
+	esac
 	check_dnsmasq
 	check_dhcp_options
 	check_dnscrypt
-	check_upstreams
+	if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+		check_split
+	else
+		check_upstreams
+	fi
 	check_agh
-	check_routing
+	if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+		check_routing_split
+	else
+		check_routing
+	fi
 	check_china_dns
 	check_resolv
 	check_names

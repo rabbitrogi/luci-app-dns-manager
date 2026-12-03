@@ -18,6 +18,30 @@ check_brief() {
 	cat "$cache"
 }
 
+# "dnssplitter-ng status" as JSON fields.  Its output, line by line:
+#   service: running | not running | running (not as a procd instance of this service)
+#   enabled: 1   updater: every 24 h | off
+#   api: http://127.0.0.1:5354/metrics -> HTTP 200
+#   list: /etc/dnssplitter-ng/china.list: 109671 domains, installed 2026-12-02 22:07 | ... missing
+#   upstreams (queries / errors since start):
+#     forward_china/china_1        3        0
+split_status() {
+	local out tag queries
+	out=$(/usr/bin/dnssplitter-ng status 2>/dev/null)
+	json_add_string split_service "$(printf '%s\n' "$out" | sed -n 's/^service: //p' | head -1)"
+	json_add_string split_enabled "$(printf '%s\n' "$out" | sed -n 's/^enabled: \([^ ]*\).*/\1/p' | head -1)"
+	json_add_string split_api "$(printf '%s\n' "$out" | sed -n 's/^api: //p' | head -1)"
+	SPLIT_RULES=$(printf '%s\n' "$out" | sed -n 's/^list: [^:]*: \([0-9]*\) domains.*/\1/p' | head -1)
+	json_add_string split_list_date "$(printf '%s\n' "$out" | sed -n 's/^list: [^:]*: [0-9]* domains, installed \(.*\)$/\1/p' | head -1)"
+	json_add_object split_counters
+	while read -r tag queries; do
+		[ -n "$tag" ] && json_add_int "$tag" "${queries:-0}"
+	done <<EOF
+$(printf '%s\n' "$out" | sed -n '/^upstreams /,$p' | tail -n +2 | awk 'NF >= 3 { print $1, $2 }')
+EOF
+	json_close_object
+}
+
 case "$1" in
 	list)
 		json_init
@@ -38,6 +62,8 @@ case "$1" in
 		json_close_object
 		json_add_object "save_local_list"
 		json_close_object
+		json_add_object "setup"
+		json_close_object
 		json_dump
 		;;
 
@@ -46,11 +72,22 @@ case "$1" in
 			status)
 				dm_config
 				json_init
+				json_add_string split_mode "$DM_SPLIT_MODE"
 				if dm_running dnscrypt-proxy; then json_add_boolean dnp 1; else json_add_boolean dnp 0; fi
 				if dm_running adguardhome; then json_add_boolean agh 1; else json_add_boolean agh 0; fi
-				info=$(dm_upstreams_info "$(dm_upstreams_file)")
-				json_add_int rules "$(printf '%s\n' "$info" | sed -n 1p)"
-				json_add_string rules_dns "$(printf '%s\n' "$info" | sed -n 2p)"
+				if [ -f /usr/share/luci/menu.d/luci-app-dnssplitter-ng.json ]; then json_add_boolean has_dnssplitter_luci 1; else json_add_boolean has_dnssplitter_luci 0; fi
+				if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+					if dm_split_installed; then json_add_boolean split_installed 1; else json_add_boolean split_installed 0; fi
+					if dm_running dnssplitter-ng; then json_add_boolean split_running 1; else json_add_boolean split_running 0; fi
+					SPLIT_RULES=0
+					dm_split_installed && split_status
+					json_add_int rules "$SPLIT_RULES"
+					json_add_string rules_dns ""
+				else
+					info=$(dm_upstreams_info "$(dm_upstreams_file)")
+					json_add_int rules "$(printf '%s\n' "$info" | sed -n 1p)"
+					json_add_string rules_dns "$(printf '%s\n' "$info" | sed -n 2p)"
+				fi
 				json_add_int warmup_domains "$(count_lines "$DM_TOP_FILE")"
 				if [ -s "$DM_CRED_FILE" ]; then json_add_boolean agh_password_stored 1; else json_add_boolean agh_password_stored 0; fi
 				brief=$(check_brief)
@@ -73,11 +110,27 @@ case "$1" in
 				skip=""
 				json_load "$(cat)" 2>/dev/null
 				json_get_var skip "skip_download"
-				if [ "$skip" = 1 ]; then
+				dm_config
+				if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+					if [ "$skip" = 1 ]; then
+						output=$(/usr/bin/dnssplitter-ng rules 2>&1)
+					else
+						output=$(/usr/bin/dnssplitter-ng update 2>&1)
+					fi
+				elif [ "$skip" = 1 ]; then
 					output=$(SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh 2>&1)
 				else
 					output=$(/usr/share/dns-manager/generate-rules.sh 2>&1)
 				fi
+				code=$?
+				json_init
+				json_add_int code "$code"
+				json_add_string stdout "$output"
+				json_dump
+				;;
+
+			setup)
+				output=$(/usr/share/dns-manager/setup.sh all 2>&1)
 				code=$?
 				json_init
 				json_add_int code "$code"

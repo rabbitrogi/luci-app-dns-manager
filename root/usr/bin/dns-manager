@@ -7,12 +7,24 @@ usage() {
 	echo "  check             verify that no path leads to the WAN-assigned DNS servers"
 	echo "  check --no-live   same, without the live lookups"
 	echo "  setup            apply the whole setup (safe to repeat)"
-	echo "  update           download the chinalist and regenerate the China upstreams"
-	echo "  rules            regenerate the China upstreams from the cached chinalist"
+	echo "  update           plan B: download the chinalist and regenerate the China upstreams;"
+	echo "                    plan C: dnssplitter-ng update (the China list is the engine's)"
+	echo "  rules            plan B: regenerate the China upstreams from the cached chinalist;"
+	echo "                    plan C: dnssplitter-ng rules"
 	echo "  local-names      resync LAN host names into AdGuardHome"
 	echo "  warmup           warm the DNS cache now"
 	echo "  extract [N]      refresh the warmup list from the AdGuardHome query log"
+	echo ""
+	echo "split_mode=agh (plan B, default): AdGuardHome routes by domain name; chinalist_url,"
+	echo "  custom_domains and /etc/dns-manager/custom-chinalist.txt are used here."
+	echo "split_mode=dnssplitter-ng (plan C): the dnssplitter-ng package does the China split and"
+	echo "  owns the China list (chinalist_url, custom_domains, custom-chinalist.txt of its own);"
+	echo "  the dns-manager copies of those settings are unused."
 	exit 1
+}
+
+plan_c() {
+	[ "$(uci -q get dns-manager.main.split_mode)" = dnssplitter-ng ]
 }
 
 case "$1" in
@@ -23,8 +35,14 @@ case "$1" in
 		exec /usr/share/dns-manager/check.sh --text
 		;;
 	setup) exec /usr/share/dns-manager/setup.sh all ;;
-	update) exec /usr/share/dns-manager/generate-rules.sh ;;
-	rules) SKIP_DOWNLOAD=1 exec /usr/share/dns-manager/generate-rules.sh ;;
+	update)
+		plan_c && exec /usr/bin/dnssplitter-ng update
+		exec /usr/share/dns-manager/generate-rules.sh
+		;;
+	rules)
+		plan_c && exec /usr/bin/dnssplitter-ng rules
+		SKIP_DOWNLOAD=1 exec /usr/share/dns-manager/generate-rules.sh
+		;;
 	local-names) DM_FORCE=1 exec /usr/share/dns-manager/local-names.sh ;;
 	warmup) exec /usr/bin/dns-warmup.sh ;;
 	extract) shift; exec /usr/bin/dns-extract-top.sh "${1:-}" ;;

@@ -9,8 +9,9 @@ DM_UPSTREAMS_WANTED=""
 
 # The DNS settings of a fresh install, applied through the API.  The upstream file belongs
 # to them only once it exists: pointed at a missing file, AdGuardHome cannot load upstreams.
+# In plan C there is no upstream file at all and the single upstream is dnssplitter-ng.
 agh_first_defaults() {
-	printf '%s' '{"upstream_dns":["tcp://127.0.0.1:9053"],"bootstrap_dns":["223.5.5.5","223.6.6.6"],"fallback_dns":[],"use_private_ptr_resolvers":false,"disable_ipv6":true,"cache_size":33554432,"cache_ttl_min":600,"cache_ttl_max":86400,"cache_optimistic":true,"ratelimit":2000,"upstream_timeout":3'
+	printf '%s' '{"upstream_dns":["%s"],"bootstrap_dns":["223.5.5.5","223.6.6.6"],"fallback_dns":[],"use_private_ptr_resolvers":false,"disable_ipv6":true,"cache_size":33554432,"cache_ttl_min":600,"cache_ttl_max":86400,"cache_optimistic":true,"ratelimit":2000,"upstream_timeout":3' "$DM_AGH_UPSTREAM"
 	[ -z "$DM_UPSTREAMS_WANTED" ] || printf ',"upstream_dns_file":"%s"' "$DM_UPSTREAMS_WANTED"
 	printf '}\n'
 }
@@ -89,24 +90,44 @@ agh_defer() {
 
 agh_apply_invariants() {
 	dm_agh_api GET /control/dns_info || { dm_err "cannot read the AdGuardHome DNS settings (HTTP $AGH_HTTP)"; return 1; }
-	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="$DM_UPSTREAMS_WANTED" -e '
+	# Plan B keeps the per-domain entries of the upstream file; plan C has no use for them.
+	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="$DM_UPSTREAMS_WANTED" -D split="$DM_SPLIT_MODE" -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
 		let up = [ upstream ];
-		let specific = filter(d.upstream_dns ?? [], (u) => index(u, "[/") == 0);
-		for (u in specific) push(up, u);
+		if (split != "dnssplitter-ng") {
+			let specific = filter(d.upstream_dns ?? [], (u) => index(u, "[/") == 0);
+			for (u in specific) push(up, u);
+		}
 		print(sprintf("%J", { upstream_dns: up, upstream_dns_file: ufile, fallback_dns: [], use_private_ptr_resolvers: false, upstream_timeout: 3 }));
 	' < "$DM_TMP/agh.body" > "$DM_TMP/invariants.json"
 	if ! dm_agh_api POST /control/dns_config "$DM_TMP/invariants.json"; then
 		dm_err "AdGuardHome rejected the DNS settings (HTTP $AGH_HTTP): $(head -c 200 "$DM_TMP/agh.body" | tr -d '\n')"
 		# A rejected reconfiguration leaves AdGuardHome without usable upstreams: put the
-		# encrypted upstream back at once, without the China split, rather than leave it dead.
+		# upstream of this mode back at once, without the China split, rather than leave it dead.
 		printf '{"upstream_dns":["%s"],"upstream_dns_file":"","fallback_dns":[],"use_private_ptr_resolvers":false}' "$DM_AGH_UPSTREAM" > "$DM_TMP/recover.json"
 		dm_agh_api POST /control/dns_config "$DM_TMP/recover.json" && dm_warn "AdGuardHome runs with $DM_AGH_UPSTREAM for every domain until this is fixed" || dm_err "AdGuardHome DNS settings could not be restored"
 		return 1
 	fi
 	dm_agh_api GET /control/dns_info || return 1
 	dm_agh_invariants_ok "$DM_UPSTREAMS_WANTED" < "$DM_TMP/agh.body" || { dm_err "AdGuardHome DNS settings could not be enforced"; return 1; }
+}
+
+# Only once AdGuardHome runs with the plan C invariants: while upstream_dns_file points at
+# a file AdGuardHome cannot load, it has no upstreams at all, so the file must never go first.
+agh_retire_upstreams_file() {
+	local file="$1"
+	[ -n "$file" ] || return 0
+	dm_agh_api GET /control/dns_info || { dm_warn "cannot read the AdGuardHome DNS settings (HTTP $AGH_HTTP); $file kept"; return 1; }
+	dm_agh_invariants_ok "" < "$DM_TMP/agh.body" > /dev/null || { dm_warn "AdGuardHome is not on the plan C upstreams yet; $file kept"; return 1; }
+	rm -f "$file"
+	dm_say "AdGuardHome: $file removed, dnssplitter-ng does the China split now"
+}
+
+# Plan C only: the dnssplitter-ng listener answers before AdGuardHome is pointed at it.
+agh_split_ready() {
+	[ "$DM_SPLIT_MODE" = dnssplitter-ng ] || return 0
+	dm_split_ready || { dm_err "AdGuardHome was left as it is"; return 1; }
 }
 
 agh_resolve_creds() {
@@ -124,10 +145,11 @@ run() {
 	[ -x "$DM_AGH_BIN" ] || dm_die "$DM_AGH_BIN not found - is adguardhome installed?"
 	mkdir -p "$DM_RUN"
 	dm_tmpdir || dm_die "cannot create a temporary directory"
+	dm_config
 	[ "$DM_BOOTSTRAP" = 1 ] && : > "$DM_PENDING"
 	conf=$(dm_agh_conf)
 	DM_UPSTREAMS_FILE=$(dm_upstreams_file)
-	[ -s "$DM_UPSTREAMS_FILE" ] && DM_UPSTREAMS_WANTED="$DM_UPSTREAMS_FILE"
+	[ -s "$DM_UPSTREAMS_FILE" ] && [ "$DM_SPLIT_MODE" = agh ] && DM_UPSTREAMS_WANTED="$DM_UPSTREAMS_FILE"
 
 	if [ ! -s "$conf" ]; then
 		if dm_running adguardhome; then
@@ -152,6 +174,7 @@ run() {
 		dm_warn "hand it over (and change it) with: adguardhome-chpasswd <new-password>"
 		return 0
 	fi
+	agh_split_ready || return 1
 	agh_apply_invariants || return 1
 
 	if [ "$DM_ROTATE" = 1 ]; then
@@ -160,7 +183,10 @@ run() {
 		dm_say "AdGuardHome: default password replaced; the new one is stored in $DM_CRED_FILE"
 	fi
 	[ "$(cat "$DM_PENDING" 2>/dev/null)" = fresh ] && agh_add_filters
-	if [ -n "$DM_UPSTREAMS_WANTED" ]; then
+	if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+		agh_retire_upstreams_file "$DM_UPSTREAMS_FILE"
+		dm_say "AdGuardHome: everything via $DM_AGH_UPSTREAM (dnssplitter-ng does the China split), no China upstream file, no fallback resolvers"
+	elif [ -n "$DM_UPSTREAMS_WANTED" ]; then
 		dm_say "AdGuardHome: China domains from $DM_UPSTREAMS_WANTED, everything else via $DM_AGH_UPSTREAM, no fallback resolvers"
 	else
 		dm_say "AdGuardHome: upstream $DM_AGH_UPSTREAM enforced, no fallback resolvers (no China upstream file - run: dns-manager rules)"
