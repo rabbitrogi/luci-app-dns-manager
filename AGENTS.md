@@ -1,0 +1,56 @@
+# AGENTS.md
+
+本仓库是 `luci-app-dns-manager`，负责 AdGuardHome、dnscrypt-proxy、LAN 主机名、缓存预热和两种分流模式。与它配套的引擎项目在私有仓库 `rabbitrogi/dnssplitter-ng`；改方案 C 前先读那个仓库的 `AGENTS.md` 和 `README.md`。
+
+## 两种模式
+
+- `split_mode=agh`（默认，方案 B）：AdGuardHome 使用 `agh-upstreams.txt`，内含一个通用上游和每个中国域名/服务器的规则。
+- `split_mode=dnssplitter-ng`（方案 C）：AdGuardHome 只有一个上游 `tcp://<dnssplitter-ng listen>`，没有上游文件和 fallback；中国列表与分流由 dnssplitter-ng 负责。
+
+方案 C 已在 `.180` 验证并运行；当前自检为 `ok=16 warn=0 fail=0`。
+
+## 关键文件
+
+- `root/usr/share/dns-manager/common.sh`：模式、路径、AGH API、dnssplitter-ng 状态和不变量。
+- `setup.sh`：各步骤的编排；`setup.sh all` 可重复执行。
+- `setup-agh.sh`：AGH 首次安装、API 配置、恢复路径和方案 C 的上游切换。
+- `generate-rules.sh`：方案 B 的国内列表下载与 AGH 上游文件生成。
+- `check.sh`：两种模式的自检。
+- `root/usr/libexec/rpcd/dns-manager` 和 `htdocs/.../overview.js`：LuCI 后端和视图。
+- `README.md` / `README_zh.md`：使用、切换和回滚说明。
+
+## 不能破坏的行为
+
+1. AGH 被拒绝重配置后会没有上游，恢复路径必须立即写回当前模式的单个上游。
+2. 方案 C 的顺序：引擎运行并应答 -> 写 AGH 不变量 -> 验证 -> 删除旧上游文件。
+3. 方案 B 的 AGH 查询日志可以证明分流；方案 C 不行，因为 AGH 只看到一个上游。
+4. 方案 C 的常规检查用 mosdns 计数器，不用黑洞（AGH 会缓存 SERVFAIL）。国内查询会让每个 `china_*` 各加一，因此期望增量是中国上游条数 `k`，不是 1。
+5. 方案 C 的列表设置属于 dnssplitter-ng，不再使用 dns-manager 自己的 `chinalist_url`、`custom_domains` 和 `custom-chinalist.txt`。
+
+## 修改和验证
+
+所有 shell 遵循 POSIX sh / BusyBox ash；改完跑 `sh -n` 和 `dash -n`，视图跑 `node --check`，ACL/菜单做 JSON 校验。
+
+在测试路由器上验证两个方向：
+
+```sh
+# 切到方案 C
+uci set dns-manager.main.split_mode=dnssplitter-ng
+uci commit dns-manager
+dns-manager setup
+dns-manager check                 # 预期 ok=16 warn=0 fail=0
+
+# 回滚方案 B
+uci set dns-manager.main.split_mode=agh
+uci commit dns-manager
+dns-manager setup
+dns-manager check                 # 预期 ok=13 warn=0 fail=0
+```
+
+方案 C 整栈验收在 dnssplitter-ng 仓库：`tools/router-verify-stack.sh`。
+
+## 提交与远端
+
+- 英文 conventional commit，沿用现有 Sisyphus trailer。
+- 当前工作分支是 `audit-fixes`，发布到 GitHub 时用 `git push origin audit-fixes:main`。
+- 不要把 AGH 密码、会话 token、API key 或内部凭据提交进仓库。
