@@ -19,8 +19,8 @@ msgstr "基本设置"
 msgid "China DNS"
 msgstr "中国 DNS"
 
-msgid "Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks)."
-msgstr "逗号分隔的 IP[:端口] 列表，中国域名列表中的域名经 TCP 交给它解析，每个域名、每台服务器各一条上游。除非你在此显式填写，否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 经 TCP 访问这些服务器：它的 UDP 上游会丢弃超过客户端宣告大小的应答（AdguardTeam/dnsproxy#524），而国内 DNS 会返回这种应答。列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。"
+msgid "Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks). Only used in AdGuardHome mode; dnssplitter-ng has its own china_dns."
+msgstr "逗号分隔的 IP[:端口] 列表，中国域名列表中的域名经 TCP 交给它解析，每个域名、每台服务器各一条上游。除非你在此显式填写，否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 经 TCP 访问这些服务器：它的 UDP 上游会丢弃超过客户端宣告大小的应答（AdguardTeam/dnsproxy#524），而国内 DNS 会返回这种应答。列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。仅在 AdGuardHome 模式下使用；dnssplitter-ng 有自己的 china_dns。"
 
 msgid "Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53"
 msgstr "请填写一个或多个 IP[:端口]，例如 223.5.5.5:53, 223.6.6.6:53"
@@ -150,3 +150,45 @@ msgstr "DNS 设置已变更——正在用缓存域名列表重新生成中国�
 
 msgid "Upstream regeneration failed: "
 msgstr "上游重新生成失败："
+
+msgid "Only used in AdGuardHome mode; dnssplitter-ng downloads its own list."
+msgstr "仅在 AdGuardHome 模式下使用；dnssplitter-ng 会下载自己的列表。"
+
+msgid "Routing Mode"
+msgstr "分流模式"
+
+msgid "Who does the China split. AdGuardHome (agh): AdGuardHome routes by domain name from its China upstream file. dnssplitter-ng: the dnssplitter-ng package does the split and AdGuardHome sends everything to it; needs the dnssplitter-ng package and the China list is configured there. Switching the mode reconfigures AdGuardHome on Save & Apply."
+msgstr "由谁完成中国域名分流。AdGuardHome（agh）：AdGuardHome 按域名查自己的中国上游文件来分流。dnssplitter-ng：由 dnssplitter-ng 软件包完成分流，AdGuardHome 把全部查询都发给它；需要安装 dnssplitter-ng 软件包，中国域名列表也在那里配置。切换模式会在“保存并应用”时重新配置 AdGuardHome。"
+
+msgid "AdGuardHome (per-domain upstream file)"
+msgstr "AdGuardHome（逐域名上游文件）"
+
+msgid "dnssplitter-ng (mosdns forwarder)"
+msgstr "dnssplitter-ng（mosdns 转发器）"
+
+msgid "dnssplitter-ng"
+msgstr "dnssplitter-ng"
+
+msgid "Routing mode: "
+msgstr "分流模式："
+
+msgid "dnssplitter-ng: "
+msgstr "dnssplitter-ng："
+
+msgid "The dnssplitter-ng package is not installed."
+msgstr "未安装 dnssplitter-ng 软件包。"
+
+msgid "In this mode the China list is configured in dnssplitter-ng."
+msgstr "此模式下中国域名列表在 dnssplitter-ng 中配置。"
+
+msgid "Open dnssplitter-ng"
+msgstr "打开 dnssplitter-ng"
+
+msgid "Routing mode changed - reconfiguring AdGuardHome for dnssplitter-ng..."
+msgstr "分流模式已变更——正在为 dnssplitter-ng 重新配置 AdGuardHome……"
+
+msgid "Routing mode changed - reconfiguring AdGuardHome for per-domain routing..."
+msgstr "分流模式已变更——正在为逐域名分流重新配置 AdGuardHome……"
+
+msgid "Mode switch failed: "
+msgstr "模式切换失败："

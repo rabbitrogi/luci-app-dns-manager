@@ -14,6 +14,10 @@ var callExtract    = rpc.declare({ object: 'dns-manager', method: 'extract_domai
 var callWarmup     = rpc.declare({ object: 'dns-manager', method: 'warmup' });
 var callRestartDnp = rpc.declare({ object: 'dns-manager', method: 'restart_dnp' });
 var callRestartAgh = rpc.declare({ object: 'dns-manager', method: 'restart_agh' });
+var callSetup      = rpc.declare({ object: 'dns-manager', method: 'setup' });
+
+var MODE_AGH = 'agh';
+var MODE_SPLIT = 'dnssplitter-ng';
 
 var asText = function(s) {
 	return [ String(s == null ? '' : s) ];
@@ -103,9 +107,11 @@ return view.extend({
 		this.customContent = (data[1] && data[1].data) || '';
 		this._orig = {
 			china_dns: uci.get('dns-manager', 'main', 'china_dns') || '',
-			chinalist_url: uci.get('dns-manager', 'main', 'chinalist_url') || ''
+			chinalist_url: uci.get('dns-manager', 'main', 'chinalist_url') || '',
+			split_mode: uci.get('dns-manager', 'main', 'split_mode') || MODE_AGH
 		};
 		this.topCount = uci.get('dns-manager', 'main', 'top_domains_count') || '300';
+		this.splitMode = this._orig.split_mode;
 
 		var m = new form.Map('dns-manager', _('DNS Manager'),
 			_('AdGuardHome split routing + dnscrypt-proxy encrypted upstream + cache warmup'));
@@ -116,12 +122,26 @@ return view.extend({
 
 		var o;
 
-		o = s.option(form.Value, 'china_dns', _('China DNS'),
-			_('Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks).'));
-		o.validate = validateResolvers;
+		o = s.option(form.ListOption, 'split_mode', _('Routing Mode'),
+			_('Who does the China split. AdGuardHome (agh): AdGuardHome routes by domain name from its China upstream file. dnssplitter-ng: the dnssplitter-ng package does the split and AdGuardHome sends everything to it; needs the dnssplitter-ng package and the China list is configured there. Switching the mode reconfigures AdGuardHome on Save & Apply.'));
+		o.value(MODE_AGH, _('AdGuardHome (per-domain upstream file)'));
+		o.value(MODE_SPLIT, _('dnssplitter-ng (mosdns forwarder)'));
+		o.optional = false;
+		o.rmempty = false;
+		// An unset option is plan B; make the form say so, so the depends() below match.
+		o.cfgvalue = function(section_id) {
+			return uci.get('dns-manager', section_id, 'split_mode') || MODE_AGH;
+		};
 
-		o = s.option(form.Value, 'chinalist_url', _('Chinalist URL'));
+		o = s.option(form.Value, 'china_dns', _('China DNS'),
+			_('Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks). Only used in AdGuardHome mode; dnssplitter-ng has its own china_dns.'));
+		o.validate = validateResolvers;
+		o.depends('split_mode', MODE_AGH);
+
+		o = s.option(form.Value, 'chinalist_url', _('Chinalist URL'),
+			_('Only used in AdGuardHome mode; dnssplitter-ng downloads its own list.'));
 		o.validate = validateUrl;
+		o.depends('split_mode', MODE_AGH);
 
 		o = s.option(form.Value, 'top_domains_count', _('Top Domains Count'));
 		o.datatype = 'uinteger';
@@ -153,6 +173,7 @@ return view.extend({
 				return callStatus().then(function(res) {
 					self.setDot('dm-dnp', res.dnp);
 					self.setDot('dm-agh', res.agh);
+					self.setMode(res);
 					self.setRules(res);
 				}).catch(function() {});
 			};
@@ -163,9 +184,13 @@ return view.extend({
 	},
 
 	buildCustomDomains: function(content) {
-		var wrap = E('div', { 'class': 'cbi-section' }, [
+		var wrap = E('div', { 'class': 'cbi-section', 'id': 'dm-custom' }, [
 			E('h3', {}, asText(_('Custom China Domains'))),
-			E('div', { 'class': 'cbi-section-descr' },
+			E('p', { 'id': 'dm-custom-hint', 'style': 'display:none' }, [
+				E('span', {}, asText(_('In this mode the China list is configured in dnssplitter-ng.'))),
+				E('span', { 'id': 'dm-custom-link' }, [])
+			]),
+			E('div', { 'class': 'cbi-section-descr', 'id': 'dm-custom-descr' },
 				asText(_('One domain per line. Merged with the downloaded chinalist on update.'))),
 			E('p', {}, E('textarea', {
 				'id': 'sys-custom-domains',
@@ -180,6 +205,7 @@ return view.extend({
 		var saveStatus = E('span', { 'style': 'margin-left:8px;font-size:13px' });
 		var saveBtn = E('button', {
 			'class': 'cbi-button cbi-button-save',
+			'id': 'dm-custom-save',
 			'style': 'margin-bottom:10px',
 			'click': function(ev) {
 				var b = ev.currentTarget;
@@ -214,9 +240,50 @@ return view.extend({
 			}
 		}, asText(_('Save Custom Domains')));
 
-		wrap.insertBefore(E('p', { 'style': 'margin-bottom:0' }, [saveBtn, saveStatus]),
+		wrap.insertBefore(E('p', { 'id': 'dm-custom-btnrow', 'style': 'margin-bottom:0' }, [saveBtn, saveStatus]),
 			wrap.lastChild);
+		this.applyCustomMode(this.splitMode, false);
 		return wrap;
+	},
+
+	// Plan C: the China list lives in dnssplitter-ng, so the editor goes away behind a hint.
+	applyCustomMode: function(mode, hasLuci) {
+		var planC = (mode === MODE_SPLIT);
+		var show = function(id, on) {
+			var e = document.getElementById(id);
+			if (e)
+				e.style.display = on ? '' : 'none';
+		};
+		show('dm-custom-descr', !planC);
+		show('sys-custom-domains', !planC);
+		show('dm-custom-btnrow', !planC);
+		var hint = document.getElementById('dm-custom-hint');
+		if (hint) {
+			hint.style.display = planC ? '' : 'none';
+			var link = document.getElementById('dm-custom-link');
+			if (link) {
+				link.innerHTML = '';
+				if (hasLuci)
+					link.appendChild(E('a', { 'href': L.url('admin', 'services', 'dnssplitter-ng'), 'style': 'margin-left:8px' },
+						asText(_('Open dnssplitter-ng'))));
+			}
+		}
+	},
+
+	// Driven by the status poll: the mode in effect on the router (not the unsaved form value).
+	setMode: function(res) {
+		var mode = res.split_mode || MODE_AGH;
+		var e = document.getElementById('dm-mode');
+		if (e) {
+			e.innerHTML = '';
+			e.appendChild(E('b', {}, asText(mode === MODE_SPLIT ? _('dnssplitter-ng') : _('AdGuardHome'))));
+		}
+		var h = document.getElementById('dm-rules-title');
+		if (h) {
+			h.innerHTML = '';
+			h.appendChild(document.createTextNode(mode === MODE_SPLIT ? _('dnssplitter-ng') : _('China Upstreams')));
+		}
+		this.applyCustomMode(mode, res.has_dnssplitter_luci === true);
 	},
 
 	handleSave: function(ev) {
@@ -232,6 +299,9 @@ return view.extend({
 		return this.handleSave(ev).then(function() {
 			return ui.changes.apply(mode == '0');
 		}).then(function() {
+			if ((uci.get('dns-manager', 'main', 'split_mode') || MODE_AGH) !== self._orig.split_mode)
+				return self.switchMode();
+
 			var keys = ['china_dns', 'chinalist_url'];
 			var changed = keys.some(function(k) {
 				return (uci.get('dns-manager', 'main', k) || '') !== (self._orig[k] || '');
@@ -252,6 +322,28 @@ return view.extend({
 				ui.addTimeLimitedNotification(null,
 					E('p', {}, asText(_('Upstream regeneration failed: ') + (err.message || err))), 8000, 'error');
 			});
+		});
+	},
+
+	// A mode switch runs the whole setup (dns-manager setup): it starts dnssplitter-ng
+	// when needed, reconfigures AdGuardHome for the new mode and retires the old files.
+	switchMode: function() {
+		var self = this;
+		var mode = uci.get('dns-manager', 'main', 'split_mode') || MODE_AGH;
+		ui.addTimeLimitedNotification(null,
+			E('p', {}, asText(mode === MODE_SPLIT
+				? _('Routing mode changed - reconfiguring AdGuardHome for dnssplitter-ng...')
+				: _('Routing mode changed - reconfiguring AdGuardHome for per-domain routing...'))),
+			4000, 'info');
+
+		return callSetup().then(function(res) {
+			var msg = ((res && res.stdout) || _('Done')).trim().replace(/\n/g, ' | ');
+			ui.addTimeLimitedNotification(null, E('p', {}, asText(msg)), 8000,
+				(res && res.code === 0) ? 'info' : 'warning');
+			self._orig.split_mode = mode;
+		}).catch(function(err) {
+			ui.addTimeLimitedNotification(null,
+				E('p', {}, asText(_('Mode switch failed: ') + (err.message || err))), 8000, 'error');
 		});
 	},
 
@@ -276,6 +368,7 @@ return view.extend({
 	},
 
 	setRules: function(res) {
+		var planC = (res.split_mode === MODE_SPLIT);
 		var e = document.getElementById('dm-rules');
 		if (e) {
 			e.innerHTML = '';
@@ -289,11 +382,21 @@ return view.extend({
 		var e2 = document.getElementById('dm-rules-dns');
 		if (e2) {
 			e2.innerHTML = '';
-			e2.appendChild(E('span', { 'style': 'font-size:12px;word-break:break-all' },
-				asText(_('Upstream: ') + (applied || '—'))));
-			if (applied && cur && norm(applied) !== norm(cur))
-				e2.appendChild(E('div', { 'style': 'color:#f44336;font-size:12px' },
+			if (planC) {
+				var svc = res.split_running ? 'RUNNING' : 'STOPPED';
+				e2.appendChild(E('span', { 'style': 'font-size:12px;word-break:break-all' },
+					asText(_('dnssplitter-ng: ') + svc + (res.split_list_date ? ' | ' + res.split_list_date : ''))));
+				if (res.split_installed === false)
+					e2.appendChild(E('div', { 'style': 'color:#f44336;font-size:12px' },
+						asText(_('The dnssplitter-ng package is not installed.'))));
+			}
+			else {
+				e2.appendChild(E('span', { 'style': 'font-size:12px;word-break:break-all' },
+					asText(_('Upstream: ') + (applied || '—'))));
+				if (applied && cur && norm(applied) !== norm(cur))
+					e2.appendChild(E('div', { 'style': 'color:#f44336;font-size:12px' },
 						asText(_('Differs from saved China DNS - Save & Apply regenerates the upstreams.'))));
+			}
 		}
 
 		var box = document.getElementById('dm-check');
@@ -329,6 +432,11 @@ return view.extend({
 			'.dm-g{background:#4caf50}.dm-r{background:#f44336}' +
 			'.dm-b{margin:10px 0;display:flex;gap:8px;flex-wrap:wrap}'));
 		el.appendChild(E('h3', {}, asText(_('Service Status'))));
+		var modeRow = E('p', { 'style': 'margin:0 0 6px' }, [
+			E('span', {}, asText(_('Routing mode: '))),
+			E('span', { 'id': 'dm-mode' }, [E('em', {}, asText(_('Loading...')))])
+		]);
+		el.appendChild(modeRow);
 		el.appendChild(E('div', { 'class': 'dm-s' }, [
 			E('div', { 'class': 'dm-c' }, [
 				E('h4', {}, asText('dnscrypt-proxy')),
@@ -339,7 +447,7 @@ return view.extend({
 				E('p', { 'id': 'dm-agh' }, [E('em', {}, asText(_('Loading...')))])
 			]),
 			E('div', { 'class': 'dm-c' }, [
-				E('h4', {}, asText(_('China Upstreams'))),
+				E('h4', { 'id': 'dm-rules-title' }, asText(_('China Upstreams'))),
 				E('p', { 'id': 'dm-rules' }, [E('em', {}, asText(_('Loading...')))]),
 				E('p', { 'id': 'dm-rules-dns', 'style': 'margin:0' }, [])
 			])
