@@ -13,7 +13,7 @@ DM_UPSTREAMS_FILE=$(dm_upstreams_file)
 DM_UPSTREAMS_WANTED=""
 [ -s "$DM_UPSTREAMS_FILE" ] && DM_UPSTREAMS_WANTED="$DM_UPSTREAMS_FILE"
 # An unknown split_mode is reported as a failure; everything below runs as plan B then.
-DM_SPLIT_RAW=$(dm_get split_mode agh)
+DM_SPLIT_RAW=$(dm_get split_mode dnssplitter-ng)
 dm_config
 [ "$DM_SPLIT_MODE" = dnssplitter-ng ] && DM_UPSTREAMS_WANTED=""
 
