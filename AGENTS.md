@@ -32,6 +32,12 @@
 
 所有 shell 遵循 POSIX sh / BusyBox ash；改完跑 `sh -n` 和 `dash -n`，视图跑 `node --check`，ACL/菜单做 JSON 校验。
 
+已修过的两个容易复发的错误：
+
+- `split_mode` 下拉必须使用 `form.ListValue`；`form.ListOption` 不是 LuCI 的 CBI 值类，会让页面报 `Class must be a descendant of CBIAbstractValue`。
+- `printf '%s' '<JSON>' "$var"` 不会替换 JSON 内的 `%s`，只会把 JSON 和变量依次打印。JSON 内的占位符必须用 JSON 本身作 printf 格式串。首启 AGH 配置缺失且 AGH 正在运行时，setup 会先停掉 AGH 再重新生成配置。
+- 修复 LuCI 视图后，浏览器可能继续使用同 URL 的旧 JS 缓存；先强制刷新或清站点缓存，再判断问题是否仍存在。
+
 在测试路由器上验证两个方向：
 
 ```sh

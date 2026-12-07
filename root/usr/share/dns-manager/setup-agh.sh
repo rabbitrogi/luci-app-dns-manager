@@ -11,7 +11,7 @@ DM_UPSTREAMS_WANTED=""
 # to them only once it exists: pointed at a missing file, AdGuardHome cannot load upstreams.
 # In plan C there is no upstream file at all and the single upstream is dnssplitter-ng.
 agh_first_defaults() {
-	printf '%s' '{"upstream_dns":["%s"],"bootstrap_dns":["223.5.5.5","223.6.6.6"],"fallback_dns":[],"use_private_ptr_resolvers":false,"disable_ipv6":true,"cache_size":33554432,"cache_ttl_min":600,"cache_ttl_max":86400,"cache_optimistic":true,"ratelimit":2000,"upstream_timeout":3' "$DM_AGH_UPSTREAM"
+	printf '{"upstream_dns":["%s"],"bootstrap_dns":["223.5.5.5","223.6.6.6"],"fallback_dns":[],"use_private_ptr_resolvers":false,"disable_ipv6":true,"cache_size":33554432,"cache_ttl_min":600,"cache_ttl_max":86400,"cache_optimistic":true,"ratelimit":2000,"upstream_timeout":3' "$DM_AGH_UPSTREAM"
 	[ -z "$DM_UPSTREAMS_WANTED" ] || printf ',"upstream_dns_file":"%s"' "$DM_UPSTREAMS_WANTED"
 	printf '}\n'
 }
@@ -146,7 +146,7 @@ agh_resolve_creds() {
 }
 
 run() {
-	local conf pw
+	local conf pw i
 	[ -x "$DM_AGH_BIN" ] || dm_die "$DM_AGH_BIN not found - is adguardhome installed?"
 	mkdir -p "$DM_RUN"
 	dm_tmpdir || dm_die "cannot create a temporary directory"
@@ -158,7 +158,16 @@ run() {
 
 	if [ ! -s "$conf" ]; then
 		if dm_running adguardhome; then
-			dm_die "AdGuardHome is running without $conf - check /etc/config/adguardhome"
+			# A failed first boot can leave the stock AGH running with no config at all.
+			# Stop it so the fresh-install path can actually write and verify the config.
+			dm_warn "AdGuardHome is running without $conf; stopping it to complete the first-boot setup"
+			"$DM_AGH_INIT" stop >/dev/null 2>&1
+			i=0
+			while dm_running adguardhome && [ "$i" -lt 15 ]; do
+				i=$((i + 1))
+				sleep 1
+			done
+			dm_running adguardhome && dm_die "could not stop AdGuardHome to repair $conf"
 		fi
 		agh_fresh_install || return 1
 		[ "$DM_BOOTSTRAP" = 1 ] && printf 'fresh\n' > "$DM_PENDING"

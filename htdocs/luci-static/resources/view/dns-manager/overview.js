@@ -122,7 +122,7 @@ return view.extend({
 
 		var o;
 
-		o = s.option(form.ListOption, 'split_mode', _('Routing Mode'),
+		o = s.option(form.ListValue, 'split_mode', _('Routing Mode'),
 			_('Who does the China split. AdGuardHome (agh): AdGuardHome routes by domain name from its China upstream file. dnssplitter-ng: the dnssplitter-ng package does the split and AdGuardHome sends everything to it; needs the dnssplitter-ng package and the China list is configured there. Switching the mode reconfigures AdGuardHome on Save & Apply.'));
 		o.value(MODE_AGH, _('AdGuardHome (per-domain upstream file)'));
 		o.value(MODE_SPLIT, _('dnssplitter-ng (mosdns forwarder)'));
