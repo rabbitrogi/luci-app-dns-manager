@@ -2,7 +2,7 @@ include $(TOPDIR)/rules.mk
 
 PKG_NAME:=luci-app-dns-manager
 PKG_VERSION:=0.6.0
-PKG_RELEASE:=4
+PKG_RELEASE:=5
 
 LUCI_TITLE:=LuCI support for DNS Manager (dnscrypt-proxy + AdGuardHome, split by AdGuardHome or dnssplitter-ng)
 LUCI_DESCRIPTION:=Unified DNS management: China split routing either by AdGuardHome (per-domain upstream file) or by the dnssplitter-ng package (mosdns forwarder), dnscrypt-proxy encrypted upstream, cache warmup, China domain list update.

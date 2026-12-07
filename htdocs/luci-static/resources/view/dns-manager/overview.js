@@ -14,10 +14,13 @@ var callExtract    = rpc.declare({ object: 'dns-manager', method: 'extract_domai
 var callWarmup     = rpc.declare({ object: 'dns-manager', method: 'warmup' });
 var callRestartDnp = rpc.declare({ object: 'dns-manager', method: 'restart_dnp' });
 var callRestartAgh = rpc.declare({ object: 'dns-manager', method: 'restart_agh' });
+var callReloadSplit = rpc.declare({ object: 'dns-manager', method: 'reload_split' });
 var callSetup      = rpc.declare({ object: 'dns-manager', method: 'setup' });
 
 var MODE_AGH = 'agh';
 var MODE_SPLIT = 'dnssplitter-ng';
+// Mirrors DM_DEFAULT_URL in common.sh: configs written before the option existed have none.
+var DEFAULT_CHINALIST_URL = 'https://raw.githubusercontent.com/pexcn/daily/gh-pages/chinalist/chinalist.txt';
 
 var asText = function(s) {
 	return [ String(s == null ? '' : s) ];
@@ -97,7 +100,11 @@ var validateRange = function(max) {
 return view.extend({
 	load: function() {
 		return Promise.all([
-			uci.load('dns-manager'),
+			uci.load('dns-manager').then(function() {
+				// The engine's config does not exist when that package is not installed;
+				// the China DNS field then keeps using this package's own option.
+				return uci.load('dnssplitter-ng').catch(function() {});
+			}),
 			L.resolveDefault(callGetCustom(), { data: '' })
 		]);
 	},
@@ -105,10 +112,11 @@ return view.extend({
 	render: function(data) {
 		var self = this;
 		this.customContent = (data[1] && data[1].data) || '';
+		var mode = uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT;
 		this._orig = {
-			china_dns: uci.get('dns-manager', 'main', 'china_dns') || '',
-			chinalist_url: uci.get('dns-manager', 'main', 'chinalist_url') || '',
-			split_mode: uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT
+			china_dns: this.chinaDnsGet(mode),
+			chinalist_url: uci.get('dns-manager', 'main', 'chinalist_url') || DEFAULT_CHINALIST_URL,
+			split_mode: mode
 		};
 		this.topCount = uci.get('dns-manager', 'main', 'top_domains_count') || '300';
 		this.splitMode = this._orig.split_mode;
@@ -128,20 +136,36 @@ return view.extend({
 		o.value(MODE_SPLIT, _('dnssplitter-ng (mosdns forwarder)'));
 		o.optional = false;
 		o.rmempty = false;
-		// An unset option is plan B; make the form say so, so the depends() below match.
+		// An unset option means the default, plan C; make the form say so explicitly.
 		o.cfgvalue = function(section_id) {
 			return uci.get('dns-manager', section_id, 'split_mode') || MODE_SPLIT;
 		};
 
+		var modeOpt = o;
+
 		o = s.option(form.Value, 'china_dns', _('China DNS'),
-			_('Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks). Only used in AdGuardHome mode; dnssplitter-ng has its own china_dns.'));
+		_('Comma separated IP[:port] list for the domains in the China list, used in both routing modes. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose (a company DNS, for example). AdGuardHome mode: one upstream entry per domain and server, asked over TCP (its UDP upstreams drop answers larger than the client asks for, AdguardTeam/dnsproxy#524), so every server must answer on TCP/53 (119.29.29.29 does not from many networks). dnssplitter-ng mode: saved as that package\'s china_dns, queried over UDP, and its service is reloaded.'));
 		o.validate = validateResolvers;
-		o.depends('split_mode', MODE_AGH);
+		o.cfgvalue = L.bind(function(section_id) {
+			return this.chinaDnsGet(uci.get('dns-manager', section_id, 'split_mode') || MODE_SPLIT);
+		}, this);
+		o.write = L.bind(function(section_id, value) {
+			// The mode being saved decides the store: the engine owns the resolvers in
+			// plan C, this package in plan B.  Reading the dropdown (not the committed
+			// value) keeps the typed value when the same save switches the mode.
+			if (modeOpt.formvalue(section_id) === MODE_SPLIT && this.splitConfigured())
+				uci.set('dnssplitter-ng', 'main', 'china_dns', value);
+			else
+				uci.set('dns-manager', section_id, 'china_dns', value);
+		}, this);
 
 		o = s.option(form.Value, 'chinalist_url', _('Chinalist URL'),
 			_('Only used in AdGuardHome mode; dnssplitter-ng downloads its own list.'));
 		o.validate = validateUrl;
 		o.depends('split_mode', MODE_AGH);
+		o.cfgvalue = function(section_id) {
+			return uci.get('dns-manager', section_id, 'chinalist_url') || DEFAULT_CHINALIST_URL;
+		};
 
 		o = s.option(form.Value, 'top_domains_count', _('Top Domains Count'));
 		o.datatype = 'uinteger';
@@ -278,20 +302,50 @@ return view.extend({
 		return Promise.all(tasks);
 	},
 
+	splitConfigured: function() {
+		return uci.get('dnssplitter-ng', 'main') != null;
+	},
+
+	// The China DNS field has one store per mode: dnssplitter-ng owns it in plan C,
+	// this package in plan B.  The engine's own check and setup read the same option.
+	chinaDnsGet: function(mode) {
+		if (mode === MODE_SPLIT && this.splitConfigured())
+			return uci.get('dnssplitter-ng', 'main', 'china_dns') || '';
+		return uci.get('dns-manager', 'main', 'china_dns') || '';
+	},
+
+	// UCI's own reload trigger already asks the engine to reload after the apply; this
+	// additionally waits for the listener and surfaces a configuration it refused.
+	reloadSplit: function() {
+		ui.addTimeLimitedNotification(null,
+			E('p', {}, asText(_('China DNS changed - reloading dnssplitter-ng...'))),
+			4000, 'info');
+		return callReloadSplit().then(function(res) {
+			var msg = ((res && res.stdout) || _('Done')).trim().replace(/\n/g, ' | ');
+			ui.addTimeLimitedNotification(null, E('p', {}, asText(msg)), 8000,
+				(res && res.code === 0) ? 'info' : 'warning');
+		}).catch(function(err) {
+			ui.addTimeLimitedNotification(null,
+				E('p', {}, asText(_('dnssplitter-ng reload failed: ') + (err.message || err))), 8000, 'error');
+		});
+	},
+
 	handleSaveApply: function(ev, mode) {
 		var self = this;
 		return this.handleSave(ev).then(function() {
 			return ui.changes.apply(mode == '0');
 		}).then(function() {
-			if ((uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT) !== self._orig.split_mode)
+			var nowMode = uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT;
+			if (nowMode !== self._orig.split_mode)
 				return self.switchMode();
 
-			var keys = ['china_dns', 'chinalist_url'];
-			var changed = keys.some(function(k) {
-				return (uci.get('dns-manager', 'main', k) || '') !== (self._orig[k] || '');
-			});
-			if (!changed)
+			var dnsChanged = self.chinaDnsGet(nowMode) !== self._orig.china_dns;
+			var urlChanged = (uci.get('dns-manager', 'main', 'chinalist_url') || DEFAULT_CHINALIST_URL) !== self._orig.chinalist_url;
+			if (!dnsChanged && !urlChanged)
 				return;
+
+			if (nowMode === MODE_SPLIT && self.splitConfigured())
+				return self.reloadSplit().then(function() { self._orig.china_dns = self.chinaDnsGet(nowMode); });
 
 			ui.addTimeLimitedNotification(null,
 				E('p', {}, asText(_('DNS settings changed - regenerating the China upstreams from the cached domain list...'))),
@@ -301,7 +355,8 @@ return view.extend({
 				var msg = ((res && res.stdout) || _('Done')).trim().replace(/\n/g, ' | ');
 				ui.addTimeLimitedNotification(null, E('p', {}, asText(msg)), 8000,
 					(res && res.code === 0) ? 'info' : 'warning');
-				keys.forEach(function(k) { self._orig[k] = uci.get('dns-manager', 'main', k) || ''; });
+				self._orig.china_dns = self.chinaDnsGet(nowMode);
+				self._orig.chinalist_url = uci.get('dns-manager', 'main', 'chinalist_url') || DEFAULT_CHINALIST_URL;
 			}).catch(function(err) {
 				ui.addTimeLimitedNotification(null,
 					E('p', {}, asText(_('Upstream regeneration failed: ') + (err.message || err))), 8000, 'error');
@@ -320,11 +375,24 @@ return view.extend({
 				: _('Routing mode changed - reconfiguring AdGuardHome for per-domain routing...'))),
 			4000, 'info');
 
-		return callSetup().then(function(res) {
-			var msg = ((res && res.stdout) || _('Done')).trim().replace(/\n/g, ' | ');
-			ui.addTimeLimitedNotification(null, E('p', {}, asText(msg)), 8000,
-				(res && res.code === 0) ? 'info' : 'warning');
-			self._orig.split_mode = mode;
+		// The engine has to run the China DNS this save stored before setup points
+		// AdGuardHome at it.
+		var ready = (mode === MODE_SPLIT && self.splitConfigured())
+			? callReloadSplit().catch(function(err) { return { code: 1, stdout: String(err.message || err) }; })
+			: Promise.resolve(null);
+
+		return ready.then(function(reload) {
+			return callSetup().then(function(res) {
+				var msg = ((res && res.stdout) || _('Done')).trim().replace(/\n/g, ' | ');
+				var ok = (res && res.code === 0);
+				if (reload && reload.code !== 0) {
+					msg = _('dnssplitter-ng reload failed: ') + ((reload.stdout || '').trim().replace(/\n/g, ' | ')) + ' | ' + msg;
+					ok = false;
+				}
+				ui.addTimeLimitedNotification(null, E('p', {}, asText(msg)), 8000, ok ? 'info' : 'warning');
+				self._orig.split_mode = mode;
+				self._orig.china_dns = self.chinaDnsGet(mode);
+			});
 		}).catch(function(err) {
 			ui.addTimeLimitedNotification(null,
 				E('p', {}, asText(_('Mode switch failed: ') + (err.message || err))), 8000, 'error');
@@ -370,6 +438,8 @@ return view.extend({
 				var svc = res.split_running ? 'RUNNING' : 'STOPPED';
 				e2.appendChild(E('span', { 'style': 'font-size:12px;word-break:break-all' },
 					asText(_('dnssplitter-ng: ') + svc + (res.split_list_date ? ' | ' + res.split_list_date : ''))));
+				e2.appendChild(E('div', { 'style': 'font-size:12px;word-break:break-all' },
+					asText(_('China DNS: ') + (res.split_china_dns || '—'))));
 				if (res.split_installed === false)
 					e2.appendChild(E('div', { 'style': 'color:#f44336;font-size:12px' },
 						asText(_('The dnssplitter-ng package is not installed.'))));

@@ -60,6 +60,8 @@ case "$1" in
 		json_close_object
 		json_add_object "restart_agh"
 		json_close_object
+		json_add_object "reload_split"
+		json_close_object
 		json_add_object "save_local_list"
 		json_close_object
 		json_add_object "setup"
@@ -79,6 +81,7 @@ case "$1" in
 				if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
 					if dm_split_installed; then json_add_boolean split_installed 1; else json_add_boolean split_installed 0; fi
 					if dm_running dnssplitter-ng; then json_add_boolean split_running 1; else json_add_boolean split_running 0; fi
+					json_add_string split_china_dns "$DM_SPLIT_CHINA_DNS"
 					SPLIT_RULES=0
 					dm_split_installed && split_status
 					json_add_int rules "$SPLIT_RULES"
@@ -181,6 +184,29 @@ case "$1" in
 				code=$?
 				dm_wait_running adguardhome 10 || code=1
 				output="${output:-AdGuardHome restarted}"
+				json_init
+				json_add_int code "$code"
+				json_add_string stdout "$output"
+				json_dump
+				;;
+
+			reload_split)
+				dm_config
+				code=0
+				output=""
+				if dm_split_installed; then
+					output=$(/usr/bin/dnssplitter-ng reload 2>&1)
+					code=$?
+					# procd restarts mosdns asynchronously; wait for the listener so the
+					# caller can tell an applied reload from one that left the old instance.
+					if [ "$code" = 0 ]; then
+						dm_split_answers 15 || { code=1; output="${output:+$output - }dnssplitter-ng did not answer on ${DM_SPLIT_UPSTREAM#tcp://} after the reload"; }
+					fi
+				else
+					code=1
+					output="dnssplitter-ng is not installed"
+				fi
+				output="${output:-dnssplitter-ng reloaded}"
 				json_init
 				json_add_int code "$code"
 				json_add_string stdout "$output"

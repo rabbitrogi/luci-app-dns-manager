@@ -19,8 +19,8 @@ msgstr "基本设置"
 msgid "China DNS"
 msgstr "中国 DNS"
 
-msgid "Comma separated IP[:port] list. Queries for domains in the China list go there over TCP, one upstream entry per domain and server. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose. AdGuardHome asks these servers over TCP: its UDP upstreams drop answers larger than the client asks for (AdguardTeam/dnsproxy#524), and the China resolvers send such answers. Every server must answer on TCP/53 (119.29.29.29 does not from many networks). Only used in AdGuardHome mode; dnssplitter-ng has its own china_dns."
-msgstr "逗号分隔的 IP[:端口] 列表，中国域名列表中的域名经 TCP 交给它解析，每个域名、每台服务器各一条上游。除非你在此显式填写，否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 经 TCP 访问这些服务器：它的 UDP 上游会丢弃超过客户端宣告大小的应答（AdguardTeam/dnsproxy#524），而国内 DNS 会返回这种应答。列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。仅在 AdGuardHome 模式下使用；dnssplitter-ng 有自己的 china_dns。"
+msgid "Comma separated IP[:port] list for the domains in the China list, used in both routing modes. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose (a company DNS, for example). AdGuardHome mode: one upstream entry per domain and server, asked over TCP (its UDP upstreams drop answers larger than the client asks for, AdguardTeam/dnsproxy#524), so every server must answer on TCP/53 (119.29.29.29 does not from many networks). dnssplitter-ng mode: saved as that package's china_dns, queried over UDP, and its service is reloaded."
+msgstr "逗号分隔的 IP[:端口] 列表，用于解析中国域名列表中的域名，两种分流模式都使用。除非你在此显式填写（例如公司内网 DNS），否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 模式：每个域名、每台服务器各一条上游，经 TCP 访问（它的 UDP 上游会丢弃超过客户端宣告大小的应答，AdguardTeam/dnsproxy#524），因此列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。dnssplitter-ng 模式：保存为该软件包的 china_dns，经 UDP 查询，保存后自动重新加载它的服务。"
 
 msgid "Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53"
 msgstr "请填写一个或多个 IP[:端口]，例如 223.5.5.5:53, 223.6.6.6:53"
@@ -150,6 +150,15 @@ msgstr "DNS 设置已变更——正在用缓存域名列表重新生成中国�
 
 msgid "Upstream regeneration failed: "
 msgstr "上游重新生成失败："
+
+msgid "China DNS changed - reloading dnssplitter-ng..."
+msgstr "中国 DNS 已变更——正在重新加载 dnssplitter-ng……"
+
+msgid "dnssplitter-ng reload failed: "
+msgstr "dnssplitter-ng 重新加载失败："
+
+msgid "China DNS: "
+msgstr "中国 DNS："
 
 msgid "Only used in AdGuardHome mode; dnssplitter-ng downloads its own list."
 msgstr "仅在 AdGuardHome 模式下使用；dnssplitter-ng 会下载自己的列表。"

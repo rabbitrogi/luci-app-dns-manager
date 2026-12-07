@@ -2,15 +2,15 @@
 	"luci-app-dns-manager": {
 		"description": "Grant access to DNS Manager RPC methods",
 		"read": {
-			"uci": ["dns-manager"],
+			"uci": ["dns-manager", "dnssplitter-ng"],
 			"ubus": {
 				"dns-manager": ["status", "get_local_list"]
 			}
 		},
 		"write": {
-			"uci": ["dns-manager"],
+			"uci": ["dns-manager", "dnssplitter-ng"],
 			"ubus": {
-				"dns-manager": ["generate_rules", "extract_domains", "warmup", "restart_dnp", "restart_agh", "save_local_list", "setup"]
+				"dns-manager": ["generate_rules", "extract_domains", "warmup", "restart_dnp", "restart_agh", "reload_split", "save_local_list", "setup"]
 			}
 		}
 	}

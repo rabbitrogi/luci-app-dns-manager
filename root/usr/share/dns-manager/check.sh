@@ -335,13 +335,14 @@ check_china_dns() {
 		report FAIL "$source" "$DM_DNS_ERROR"
 		return 0
 	fi
-	report OK "$source" "$DM_DNS"
+	# A WAN-assigned resolver is only ever in china_dns because the user listed it (a
+	# company DNS, for example), so the overlap is reported as information, not a warning.
 	for w in $(wan_dns); do
 		case ", $DM_DNS," in
 			*", $w:"*|*", [$w]"*) overlap="$overlap $w" ;;
 		esac
 	done
-	[ -z "$overlap" ] || report WARN "$source" "contains WAN-assigned resolvers ($overlap ): fine only when configured on purpose"
+	report OK "$source" "$DM_DNS${overlap:+ - includes the WAN-assigned resolvers$overlap because china_dns lists them}"
 }
 
 check_resolv() {

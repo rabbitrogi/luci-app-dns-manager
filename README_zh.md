@@ -107,7 +107,7 @@ dns-manager setup
 | `upstreams` | 上游文件存在且每一行格式正确 | 换成 `dnssplitter-ng`：软件包已安装、服务作为 procd 实例运行、监听端在其地址上应答、`china.list` 至少 1000 条、`dnssplitter-ng check --no-live` 没有 `FAIL`（其第一条 `[FAIL]` 行作为原因） |
 | `adguardhome` | `upstream tcp://127.0.0.1:9053`、使用中国上游文件、不配置 fallback、不使用系统解析器 | `upstream tcp://127.0.0.1:5353 (dnssplitter-ng)`、没有中国上游文件、不配置 fallback、不使用系统解析器 |
 | `routing` | 经 `:53` 各查询一个国内名字和一个国外名字，从 AdGuardHome 查询日志看各自交给了哪个上游 | 同样的两个探测，然后 dnssplitter-ng 的 `mosdns_forward_query_total` 计数器必须分别增加“国内上游条数”（`forward_china`，并发查询每台国内上游）和 1（`forward_foreign`）；这里查询日志派不上用场（AdGuardHome 只有一个上游），也不能黑洞任何地址（AdGuardHome 会缓存 SERVFAIL）。指标 API 读不到是 `WARN`；任一计数没有增加是 `FAIL`；两个计数都有增加但数值不精确时，最多采样三轮以容忍并发 DNS 流量，仍有出入才给出带重查和修复方法的 `WARN` |
-| `china_dns` | 本包的 `china_dns`，以及与 WAN DNS 重叠的警告 | dnssplitter-ng 的 `china_dns`，报告为 `china_dns (dnssplitter-ng)`，以及同样的重叠警告 |
+| `china_dns` | 本包的 `china_dns`；其中由 WAN 下发的解析器会在 OK 行里注明 | dnssplitter-ng 的 `china_dns`，报告为 `china_dns (dnssplitter-ng)`，WAN 下发的解析器同样在 OK 行里注明 |
 
 汇总行 `ok=N warn=N fail=N` 和退出码（没有 FAIL 即为 0）在两种模式下相同。
 
@@ -140,7 +140,7 @@ dns-manager setup
 
 在 LuCI 中打开 **服务 → DNS Manager**。页面显示当前生效的分流模式、服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。拥有 DNS Manager 写权限的会话还会在 AdGuardHome 区块看到 **打开 AdGuardHome** 按钮，它会在新标签页打开 AdGuardHome 并自动登录（见下文）。
 
-**分流模式** 设置（`split_mode`）是表单的第一个字段。修改它并 **保存并应用**，会为新模式运行一遍完整的 `dns-manager setup`——字段旁会写明这一点，因为这会重新配置 AdGuardHome：切到方案 C 时 AdGuardHome 被换成唯一的 dnssplitter-ng 上游并删除方案 B 的上游文件，切到方案 B 时重新生成并加载上游文件。**中国 DNS** 和 **中国域名列表地址** 两个字段只在方案 B 下显示，因为方案 C 里 dnssplitter-ng 有自己的 `china_dns`，也下载自己的列表。**自定义中国域名**编辑器在两种模式下都保留在原位置；方案 C 下它直接写入 dnssplitter-ng 的自定义列表并重建中国域名列表。状态区显示的是路由器实际运行的模式，它可能落后于表单里尚未保存的修改。方案 C 下 **更新域名列表** 按钮以及 `dns-manager update` / `rules` 都转给 dnssplitter-ng。
+**分流模式** 设置（`split_mode`）是表单的第一个字段。修改它并 **保存并应用**，会为新模式运行一遍完整的 `dns-manager setup`——字段旁会写明这一点，因为这会重新配置 AdGuardHome：切到方案 C 时 AdGuardHome 被换成唯一的 dnssplitter-ng 上游并删除方案 B 的上游文件，切到方案 B 时重新生成并加载上游文件。**中国 DNS** 字段在两种模式下都使用：方案 B 保存为本包的 `china_dns`，方案 C 保存为 dnssplitter-ng 的 `china_dns` 并在 **保存并应用** 后重新加载它的服务；切换分流模式时这个值会跟着过去。只有 **中国域名列表地址** 仅在方案 B 下显示，因为方案 C 里 dnssplitter-ng 下载自己的列表。**自定义中国域名**编辑器在两种模式下都保留在原位置；方案 C 下它直接写入 dnssplitter-ng 的自定义列表并重建中国域名列表。状态区显示的是路由器实际运行的模式，它可能落后于表单里尚未保存的修改。方案 C 下 **更新域名列表** 按钮以及 `dns-manager update` / `rules` 都转给 dnssplitter-ng。
 
 命令行：
 
@@ -170,7 +170,7 @@ dns-manager setup
 | 选项 | 默认值 | 含义 |
 |---|---|---|
 | `split_mode` | `dnssplitter-ng` | `dnssplitter-ng`（默认）：由 dnssplitter-ng 软件包分流（方案 C，需要安装该软件包）；`agh`：由 AdGuardHome 按域名分流（方案 B）。其它任何值都按 `agh` 处理：`setup` 给出警告，`check` 报告 `FAIL` |
-| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | 仅方案 B：逗号分隔的 `IP[:端口]`；中国域名列表中的每个域名、每台列出的服务器各生成一条 `tcp://` 上游。方案 C 的国内解析器是 dnssplitter-ng 的 `china_dns` |
+| `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | 两种模式都使用：逗号分隔的 `IP[:端口]`。LuCI 的 **中国 DNS** 字段在两种模式下是同一个，切换分流模式时它的值会跟着过去；区别只在于存到哪里。方案 B：本选项，中国域名列表中的每个域名、每台列出的服务器各生成一条 `tcp://` 上游。方案 C：dnssplitter-ng 的 `china_dns`（经 UDP 查询），**保存并应用**后自动重新加载它的服务；方案 C 下不写入本选项 |
 | `chinalist_url` | GitHub 上的 pexcn/daily | 仅方案 B：中国域名列表的 `http://` 或 `https://` 地址。方案 C 由 dnssplitter-ng 下载自己的列表 |
 | `min_domains` | `10000` | 下载的列表有效域名少于此数即被拒绝 |
 | `custom_domains` | `cn com.cn net.cn org.cn gov.cn edu.cn` | 仅方案 B：自定义列表文件还不存在时写入其中 |
@@ -181,13 +181,13 @@ dns-manager setup
 
 ### 如何选择 `china_dns`
 
-每一项都必须是 IP 字面量（可带端口），而且每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。
+每一项都必须是 IP 字面量（可带端口）。方案 B 下每台服务器还必须应答 TCP/53（119.29.29.29 在多数网络不可达）；方案 C 经 UDP 查询，没有这个限制。
 
-AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UDP 上游只能收到不超过客户端在 EDNS0 里宣告的大小的应答（不带 EDNS 的客户端是 512 字节），服务器发来更大的应答就直接失败、不重试（[AdguardTeam/dnsproxy#524](https://github.com/AdguardTeam/dnsproxy/issues/524)，修复 PR #548 截至 2026 年 11 月尚未合并）。223.5.5.5 恰恰会发这种应答——`google.com TXT` 实测 1176 字节——走 UDP 的话，所有超过 512 字节的应答都会让不带 EDNS 的客户端解析失败。走 TCP 则任何大小都能完整到达；代价是每个未命中的国内查询多一个往返，命中缓存的重复查询则完全不受影响。
+方案 B 下 AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UDP 上游只能收到不超过客户端在 EDNS0 里宣告的大小的应答（不带 EDNS 的客户端是 512 字节），服务器发来更大的应答就直接失败、不重试（[AdguardTeam/dnsproxy#524](https://github.com/AdguardTeam/dnsproxy/issues/524)，修复 PR #548 截至 2026 年 11 月尚未合并）。223.5.5.5 恰恰会发这种应答——`google.com TXT` 实测 1176 字节——走 UDP 的话，所有超过 512 字节的应答都会让不带 EDNS 的客户端解析失败。走 TCP 则任何大小都能完整到达；代价是每个未命中的国内查询多一个往返，命中缓存的重复查询则完全不受影响。
 
 每台列出的服务器都会成为每个域名的一条上游：两台服务器即具备故障转移，代价是 AdGuardHome 为名单占用的内存大致翻倍（每 11 万个域名、每台服务器约 65 MB）。内存紧张的设备只填一台——或者改用方案 C，那里 AdGuardHome 根本不带名单。
 
-在公司网络里通常应选内网解析器——只有它们能解析内网域名，并把内网域名加进自定义列表（方案 C 下是 `/etc/dnssplitter-ng/custom-chinalist.txt`）。家庭宽带上除非有特别理由，不要用运营商解析器：不少运营商的解析器会悄悄丢弃非 A 类型查询（TXT、HTTPS/TYPE65）。
+在公司网络里通常应选内网解析器——只有它们能解析内网域名。**中国 DNS** 字段在两种模式下都可以填它们（`dns-manager check` 会注明其中有 WAN 下发的解析器，而不会报警告），内网域名则加进自定义列表（方案 C 下是 `/etc/dnssplitter-ng/custom-chinalist.txt`）。家庭宽带上除非有特别理由，不要用运营商解析器：不少运营商的解析器会悄悄丢弃非 A 类型查询（TXT、HTTPS/TYPE65）。
 
 ## 文件位置
 
