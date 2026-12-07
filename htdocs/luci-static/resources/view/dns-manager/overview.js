@@ -108,7 +108,7 @@ return view.extend({
 		this._orig = {
 			china_dns: uci.get('dns-manager', 'main', 'china_dns') || '',
 			chinalist_url: uci.get('dns-manager', 'main', 'chinalist_url') || '',
-			split_mode: uci.get('dns-manager', 'main', 'split_mode') || MODE_AGH
+			split_mode: uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT
 		};
 		this.topCount = uci.get('dns-manager', 'main', 'top_domains_count') || '300';
 		this.splitMode = this._orig.split_mode;
@@ -130,7 +130,7 @@ return view.extend({
 		o.rmempty = false;
 		// An unset option is plan B; make the form say so, so the depends() below match.
 		o.cfgvalue = function(section_id) {
-			return uci.get('dns-manager', section_id, 'split_mode') || MODE_AGH;
+			return uci.get('dns-manager', section_id, 'split_mode') || MODE_SPLIT;
 		};
 
 		o = s.option(form.Value, 'china_dns', _('China DNS'),
@@ -272,7 +272,7 @@ return view.extend({
 
 	// Driven by the status poll: the mode in effect on the router (not the unsaved form value).
 	setMode: function(res) {
-		var mode = res.split_mode || MODE_AGH;
+		var mode = res.split_mode || MODE_SPLIT;
 		var e = document.getElementById('dm-mode');
 		if (e) {
 			e.innerHTML = '';
@@ -299,7 +299,7 @@ return view.extend({
 		return this.handleSave(ev).then(function() {
 			return ui.changes.apply(mode == '0');
 		}).then(function() {
-			if ((uci.get('dns-manager', 'main', 'split_mode') || MODE_AGH) !== self._orig.split_mode)
+			if ((uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT) !== self._orig.split_mode)
 				return self.switchMode();
 
 			var keys = ['china_dns', 'chinalist_url'];
@@ -329,7 +329,7 @@ return view.extend({
 	// when needed, reconfigures AdGuardHome for the new mode and retires the old files.
 	switchMode: function() {
 		var self = this;
-		var mode = uci.get('dns-manager', 'main', 'split_mode') || MODE_AGH;
+		var mode = uci.get('dns-manager', 'main', 'split_mode') || MODE_SPLIT;
 		ui.addTimeLimitedNotification(null,
 			E('p', {}, asText(mode === MODE_SPLIT
 				? _('Routing mode changed - reconfiguring AdGuardHome for dnssplitter-ng...')

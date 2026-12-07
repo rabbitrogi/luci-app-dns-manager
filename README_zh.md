@@ -6,7 +6,7 @@
 
 中国域名分流放在哪里，由 `split_mode` 决定，有两种选择。
 
-**方案 B（默认，`split_mode=agh`）**——由 AdGuardHome 按域名分流：
+**方案 C（默认，`split_mode=dnssplitter-ng`）**——由 dnssplitter-ng 软件包按域名分流：
 
 ```
 客户端
@@ -169,7 +169,7 @@ dns-manager setup
 
 | 选项 | 默认值 | 含义 |
 |---|---|---|
-| `split_mode` | `agh` | `agh`：由 AdGuardHome 按域名分流（方案 B）；`dnssplitter-ng`：由 dnssplitter-ng 软件包分流（方案 C，需要安装该软件包）。其它任何值都按 `agh` 处理：`setup` 给出警告，`check` 报告 `FAIL` |
+| `split_mode` | `dnssplitter-ng` | `dnssplitter-ng`（默认）：由 dnssplitter-ng 软件包分流（方案 C，需要安装该软件包）；`agh`：由 AdGuardHome 按域名分流（方案 B）。其它任何值都按 `agh` 处理：`setup` 给出警告，`check` 报告 `FAIL` |
 | `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | 仅方案 B：逗号分隔的 `IP[:端口]`；中国域名列表中的每个域名、每台列出的服务器各生成一条 `tcp://` 上游。方案 C 的国内解析器是 dnssplitter-ng 的 `china_dns` |
 | `chinalist_url` | GitHub 上的 pexcn/daily | 仅方案 B：中国域名列表的 `http://` 或 `https://` 地址。方案 C 由 dnssplitter-ng 下载自己的列表 |
 | `min_domains` | `10000` | 下载的列表有效域名少于此数即被拒绝 |
@@ -224,9 +224,9 @@ AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UD
 4. **`server_names` 列表需要重新测试。** 在一条移动线路上，`dnscry.pt-taipeh-ipv4` 完全不应答，其余 14 台都正常。`p5` 池里有一台死服务器，选中它时就要等一次超时。重新测试后精简 `setup-dnscrypt.sh` 里的列表。
 5. **dnscrypt-proxy 丢弃所有超过 4096 字节的应答**（见上面的限制）。上游认为这个上限是有意为之（[DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)），但丢弃时既不回应答也不记日志。在上游改变之前，出路只有自己编译并调大 `MaxDNSPacketSize`。关于静默丢弃的报告已经写好，但提不上去：上游仓库只接受已有贡献者的账号提交 issue。
 
-## 从 0.4.x 升级
+## 从 0.4.x / 0.5.x 升级
 
-- 不切换就什么都不变：`split_mode` 未设置或为 `agh` 时，每个脚本的行为都与 0.4.x 相同。
+- 新安装和未显式设置 `split_mode` 时默认使用方案 C；已经显式写为 `agh` 的配置继续保留方案 B，不会在升级时悄悄改变你选定的分流模式。如果未安装 dnssplitter-ng，`setup` 会告警并回退方案 B，而不是让 AdGuardHome 失去上游。
 - `split_mode` 决定中国域名分流放在哪里（见"分流模式"）。方案 C 需要 dnssplitter-ng 软件包；切换命令是 `uci set dns-manager.main.split_mode=dnssplitter-ng; uci commit dns-manager; dns-manager setup`，切回时把值换成 `agh` 即可。
 - 方案 C 下 `dns-manager update` 和 `dns-manager rules` 转给 dnssplitter-ng；`chinalist_url`、`custom_domains` 和 `/etc/dns-manager/custom-chinalist.txt` 此时是方案 B 的设置。
 - LuCI 页面新增 **分流模式** 字段和模式指示；方案 C 下自定义域名编辑器换成了提示。

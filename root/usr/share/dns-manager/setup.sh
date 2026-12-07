@@ -98,6 +98,12 @@ run() {
 		cron) step_cron ;;
 		all)
 			step_dnsmasq
+			# The default is plan C, but a missing engine must not strand a fresh install:
+			# fall back to plan B instead of leaving AdGuardHome without working upstreams.
+			if [ "$DM_SPLIT_MODE" = dnssplitter-ng ] && ! dm_split_installed; then
+				dm_warn "split_mode=dnssplitter-ng needs the dnssplitter-ng package; using agh for this setup"
+				dm_split_use_agh
+			fi
 			if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
 				# AdGuardHome is switched to the engine only once it answers; the early
 				# boot phase starts nothing, it only writes what the deferred setup needs.

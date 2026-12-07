@@ -6,7 +6,7 @@ A unified LuCI application for managing DNS split-routing on OpenWrt, powered by
 
 The China split can live in one of two places, selected by `split_mode`.
 
-**Plan B (default, `split_mode=agh`)** — AdGuardHome routes by domain name:
+**Plan C (default, `split_mode=dnssplitter-ng`)** — the dnssplitter-ng engine routes by domain name:
 
 ```
 Client
@@ -169,7 +169,7 @@ Without the password this app leaves AdGuardHome untouched: `dns-manager check` 
 
 | Option | Default | Meaning |
 |---|---|---|
-| `split_mode` | `agh` | `agh`: AdGuardHome routes by domain name (plan B); `dnssplitter-ng`: the dnssplitter-ng package routes (plan C, needs that package). Any other value is treated as `agh` with a warning from `setup` and a `FAIL` from `check` |
+| `split_mode` | `dnssplitter-ng` | `dnssplitter-ng` (default): the dnssplitter-ng package routes (plan C, needs that package); `agh`: AdGuardHome routes by domain name (plan B). Any other value is treated as `agh` with a warning from `setup` and a `FAIL` from `check` |
 | `china_dns` | `223.5.5.5:53, 223.6.6.6:53` | plan B only: comma separated `IP[:port]` list; every domain in the China list gets one `tcp://` upstream entry per listed server. In plan C the China resolvers are `china_dns` of dnssplitter-ng |
 | `chinalist_url` | pexcn/daily on GitHub | plan B only: `http://` or `https://` URL of the China domain list. In plan C dnssplitter-ng downloads its own list |
 | `min_domains` | `10000` | a downloaded list with fewer valid domains is rejected |
@@ -224,9 +224,9 @@ Known problems that are not fixed yet, listed here so that they are not forgotte
 4. **The `server_names` list needs a re-test.** From a China Mobile line, `dnscry.pt-taipeh-ipv4` did not answer at all while the other 14 resolvers did. A dead server in the `p5` pool costs a timeout whenever it is picked. Test again and prune the list in `setup-dnscrypt.sh`.
 5. **dnscrypt-proxy drops every answer larger than 4096 bytes** (see the limitation above). Upstream considers the limit intentional ([DNSCrypt/dnscrypt-proxy#2833](https://github.com/DNSCrypt/dnscrypt-proxy/issues/2833)), but it drops such answers without a reply and without a log line. Until that changes, the way out is a build with a raised `MaxDNSPacketSize`. A report about the silent drop is written but could not be filed: the upstream repository only accepts issues from prior contributors.
 
-## Upgrading from 0.4.x
+## Upgrading from 0.4.x / 0.5.x
 
-- Nothing changes until you switch: with `split_mode` unset or `agh` every script behaves as in 0.4.x.
+- Plan C is now the default for new installs and for an unset `split_mode`; an existing explicit `split_mode=agh` keeps plan B, so upgrades do not silently change a chosen routing mode. If dnssplitter-ng is not installed, `setup` warns and falls back to plan B for that run instead of leaving AdGuardHome without upstreams.
 - `split_mode` selects where the China split lives (see "Routing modes"). Plan C needs the dnssplitter-ng package; the switch is `uci set dns-manager.main.split_mode=dnssplitter-ng; uci commit dns-manager; dns-manager setup`, back is the same with `agh`.
 - `dns-manager update` and `dns-manager rules` go to dnssplitter-ng in plan C; `chinalist_url`, `custom_domains` and `/etc/dns-manager/custom-chinalist.txt` are plan-B settings then.
 - The LuCI page gets the **Routing Mode** field, a mode indicator, and in plan C a hint instead of the custom domain editor.

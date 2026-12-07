@@ -127,6 +127,11 @@ agh_retire_upstreams_file() {
 # Plan C only: the dnssplitter-ng listener answers before AdGuardHome is pointed at it.
 agh_split_ready() {
 	[ "$DM_SPLIT_MODE" = dnssplitter-ng ] || return 0
+	if ! dm_split_installed; then
+		dm_warn "split_mode=dnssplitter-ng needs the dnssplitter-ng package; using agh for this setup"
+		dm_split_use_agh
+		return 0
+	fi
 	dm_split_ready || { dm_err "AdGuardHome was left as it is"; return 1; }
 }
 

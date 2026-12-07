@@ -81,11 +81,11 @@ dm_get() {
 	printf '%s\n' "${v:-$2}"
 }
 
-# split_mode is agh unless it is exactly dnssplitter-ng; anything else counts as agh
-# and is warned about here (check.sh reports it as a failure on the raw value).
+# split_mode defaults to dnssplitter-ng; anything other than agh or dnssplitter-ng
+# counts as agh and is warned about here (check.sh reports it as a failure on the raw value).
 dm_split_mode() {
 	local v
-	v=$(dm_get split_mode agh)
+	v=$(dm_get split_mode dnssplitter-ng)
 	case "$v" in
 		agh|dnssplitter-ng) DM_SPLIT_MODE="$v" ;;
 		*) DM_SPLIT_MODE="agh"; dm_warn "unknown split_mode '$v', using agh (expected agh or dnssplitter-ng)" ;;
@@ -99,6 +99,14 @@ dm_split_upstream() {
 	local listen
 	listen=$(uci -q get dnssplitter-ng.main.listen)
 	DM_SPLIT_UPSTREAM="tcp://${listen:-127.0.0.1:5353}"
+}
+
+# Falls back to plan B for one setup when the engine is absent: an unset or default
+# split_mode of dnssplitter-ng must never leave AdGuardHome without a working upstream.
+dm_split_use_agh() {
+	DM_SPLIT_MODE="agh"
+	DM_UPSTREAMS_WANTED=""
+	DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
 }
 
 dm_config() {

@@ -4,10 +4,10 @@
 
 ## 两种模式
 
-- `split_mode=agh`（默认，方案 B）：AdGuardHome 使用 `agh-upstreams.txt`，内含一个通用上游和每个中国域名/服务器的规则。
-- `split_mode=dnssplitter-ng`（方案 C）：AdGuardHome 只有一个上游 `tcp://<dnssplitter-ng listen>`，没有上游文件和 fallback；中国列表与分流由 dnssplitter-ng 负责。
+- `split_mode=dnssplitter-ng`（默认，方案 C）：AdGuardHome 只有一个上游 `tcp://<dnssplitter-ng listen>`，没有上游文件和 fallback；中国列表与分流由 dnssplitter-ng 负责。
+- `split_mode=agh`（显式选择时，方案 B）：AdGuardHome 使用 `agh-upstreams.txt`，内含一个通用上游和每个中国域名/服务器的规则。
 
-方案 C 已在 `.180` 验证并运行；当前自检为 `ok=16 warn=0 fail=0`。
+方案 C 已在 `.180` 验证并运行；当前自检为 `ok=16 warn=0 fail=0`。若某台机器未安装 dnssplitter-ng，`setup` 会告警并回退方案 B，不会把 AdGuardHome 留在没有上游的状态。
 
 ## 关键文件
 
@@ -26,6 +26,7 @@
 3. 方案 B 的 AGH 查询日志可以证明分流；方案 C 不行，因为 AGH 只看到一个上游。
 4. 方案 C 的常规检查用 mosdns 计数器，不用黑洞（AGH 会缓存 SERVFAIL）。国内查询会让每个 `china_*` 各加一，因此期望增量是中国上游条数 `k`，不是 1。
 5. 方案 C 的列表设置属于 dnssplitter-ng，不再使用 dns-manager 自己的 `chinalist_url`、`custom_domains` 和 `custom-chinalist.txt`。
+6. 方案 C 是默认策略，但缺引擎时 `setup` 回退方案 B；显式写 `agh` 的配置始终保留方案 B。
 
 ## 修改和验证
 
