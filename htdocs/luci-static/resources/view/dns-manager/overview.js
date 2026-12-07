@@ -186,10 +186,6 @@ return view.extend({
 	buildCustomDomains: function(content) {
 		var wrap = E('div', { 'class': 'cbi-section', 'id': 'dm-custom' }, [
 			E('h3', {}, asText(_('Custom China Domains'))),
-			E('p', { 'id': 'dm-custom-hint', 'style': 'display:none' }, [
-				E('span', {}, asText(_('In this mode the China list is configured in dnssplitter-ng.'))),
-				E('span', { 'id': 'dm-custom-link' }, [])
-			]),
 			E('div', { 'class': 'cbi-section-descr', 'id': 'dm-custom-descr' },
 				asText(_('One domain per line. Merged with the downloaded chinalist on update.'))),
 			E('p', {}, E('textarea', {
@@ -242,32 +238,20 @@ return view.extend({
 
 		wrap.insertBefore(E('p', { 'id': 'dm-custom-btnrow', 'style': 'margin-bottom:0' }, [saveBtn, saveStatus]),
 			wrap.lastChild);
-		this.applyCustomMode(this.splitMode, false);
+		this.applyCustomMode(this.splitMode);
 		return wrap;
 	},
 
-	// Plan C: the China list lives in dnssplitter-ng, so the editor goes away behind a hint.
-	applyCustomMode: function(mode, hasLuci) {
-		var planC = (mode === MODE_SPLIT);
-		var show = function(id, on) {
-			var e = document.getElementById(id);
-			if (e)
-				e.style.display = on ? '' : 'none';
-		};
-		show('dm-custom-descr', !planC);
-		show('sys-custom-domains', !planC);
-		show('dm-custom-btnrow', !planC);
-		var hint = document.getElementById('dm-custom-hint');
-		if (hint) {
-			hint.style.display = planC ? '' : 'none';
-			var link = document.getElementById('dm-custom-link');
-			if (link) {
-				link.innerHTML = '';
-				if (hasLuci)
-					link.appendChild(E('a', { 'href': L.url('admin', 'services', 'dnssplitter-ng'), 'style': 'margin-left:8px' },
-						asText(_('Open dnssplitter-ng'))));
-			}
-		}
+	// One editor in both modes: the backend picks the custom-list file and rebuild
+	// command for the active mode, so the user never has to switch configuration UIs.
+	applyCustomMode: function(mode) {
+		var e = document.getElementById('dm-custom-descr');
+		if (!e)
+			return;
+		e.innerHTML = '';
+		e.appendChild(document.createTextNode(mode === MODE_SPLIT
+			? _('One domain per line. Saved to dnssplitter-ng and merged into its China list.')
+			: _('One domain per line. Merged with the downloaded chinalist on update.')));
 	},
 
 	// Driven by the status poll: the mode in effect on the router (not the unsaved form value).
@@ -283,7 +267,7 @@ return view.extend({
 			h.innerHTML = '';
 			h.appendChild(document.createTextNode(mode === MODE_SPLIT ? _('dnssplitter-ng') : _('China Upstreams')));
 		}
-		this.applyCustomMode(mode, res.has_dnssplitter_luci === true);
+		this.applyCustomMode(mode);
 	},
 
 	handleSave: function(ev) {

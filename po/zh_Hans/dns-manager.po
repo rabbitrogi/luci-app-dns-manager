@@ -178,11 +178,8 @@ msgstr "dnssplitter-ng："
 msgid "The dnssplitter-ng package is not installed."
 msgstr "未安装 dnssplitter-ng 软件包。"
 
-msgid "In this mode the China list is configured in dnssplitter-ng."
-msgstr "此模式下中国域名列表在 dnssplitter-ng 中配置。"
-
-msgid "Open dnssplitter-ng"
-msgstr "打开 dnssplitter-ng"
+msgid "One domain per line. Saved to dnssplitter-ng and merged into its China list."
+msgstr "每行一个域名。保存到 dnssplitter-ng 并合并进它的中国域名列表。"
 
 msgid "Routing mode changed - reconfiguring AdGuardHome for dnssplitter-ng..."
 msgstr "分流模式已变更——正在为 dnssplitter-ng 重新配置 AdGuardHome……"

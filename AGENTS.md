@@ -24,8 +24,8 @@
 1. AGH 被拒绝重配置后会没有上游，恢复路径必须立即写回当前模式的单个上游。
 2. 方案 C 的顺序：引擎运行并应答 -> 写 AGH 不变量 -> 验证 -> 删除旧上游文件。
 3. 方案 B 的 AGH 查询日志可以证明分流；方案 C 不行，因为 AGH 只看到一个上游。
-4. 方案 C 的常规检查用 mosdns 计数器，不用黑洞（AGH 会缓存 SERVFAIL）。国内查询会让每个 `china_*` 各加一，因此期望增量是中国上游条数 `k`，不是 1。
-5. 方案 C 的列表设置属于 dnssplitter-ng，不再使用 dns-manager 自己的 `chinalist_url`、`custom_domains` 和 `custom-chinalist.txt`。
+4. 方案 C 的常规检查用 mosdns 计数器，不用黑洞（AGH 会缓存 SERVFAIL）。国内查询会让每个 `china_*` 各加一，因此期望增量是中国上游条数 `k`，不是 1。两个探针都有增量但数值不精确时，多半是开机预热或客户端并发查询；自检最多采样三轮（间隔 1 秒），仍不一致才给出带重查和修复命令的 WARN。任一计数为零仍是 FAIL。
+5. 方案 C 的列表设置属于 dnssplitter-ng，不再使用 dns-manager 自己的 `chinalist_url`、`custom_domains` 和 `custom-chinalist.txt`。但 LuCI 的“自定义中国域名”标签在两种模式下都保留：后端按模式选择目标文件并执行相应的重建命令，用户不需要换界面。
 6. 方案 C 是默认策略，但缺引擎时 `setup` 回退方案 B；显式写 `agh` 的配置始终保留方案 B。
 
 ## 修改和验证

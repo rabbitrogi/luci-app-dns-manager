@@ -74,7 +74,7 @@ dnsmasq                      ← 只保留 DHCP；DNS 监听与上游转发均�
 apk add dnssplitter-ng        # 或 opkg，或从同一个 feed 自行构建
 ```
 
-方案 C 里 AdGuardHome 被固定在这些设置上：`upstream_dns` 恰好是 `["tcp://127.0.0.1:5353"]`（即 dnssplitter-ng 的 `listen` 地址；和方案 B 的国内解析器一样，始终走 TCP），`upstream_dns_file` 为空，`fallback_dns` 为空，`use_private_ptr_resolvers` 为 false，`bootstrap_dns` 与方案 B 相同。这些生效之后才删除 `/etc/adguardhome/agh-upstreams.txt`。本包里只属于方案 B 的设置——`chinalist_url`、`custom_domains`、`/etc/dns-manager/custom-chinalist.txt`——在方案 C 里不再使用；中国列表、下载地址和自定义条目都在 dnssplitter-ng 里配置。
+方案 C 里 AdGuardHome 被固定在这些设置上：`upstream_dns` 恰好是 `["tcp://127.0.0.1:5353"]`（即 dnssplitter-ng 的 `listen` 地址；和方案 B 的国内解析器一样，始终走 TCP），`upstream_dns_file` 为空，`fallback_dns` 为空，`use_private_ptr_resolvers` 为 false，`bootstrap_dns` 与方案 B 相同。这些生效之后才删除 `/etc/adguardhome/agh-upstreams.txt`。本包里只属于方案 B 的设置——`chinalist_url`、`custom_domains`、`/etc/dns-manager/custom-chinalist.txt`——在方案 C 里不再使用；中国列表、下载地址和自定义条目都在 dnssplitter-ng 里配置。不过 LuCI 的 **自定义中国域名** 标签在两种模式下共用：方案 C 时它只是把保存目标换成 dnssplitter-ng 的文件。
 
 ### 在两种模式之间切换
 
@@ -106,7 +106,7 @@ dns-manager setup
 | `split_mode` | ——（只有未知值才失败） | ——（只有未知值才失败） |
 | `upstreams` | 上游文件存在且每一行格式正确 | 换成 `dnssplitter-ng`：软件包已安装、服务作为 procd 实例运行、监听端在其地址上应答、`china.list` 至少 1000 条、`dnssplitter-ng check --no-live` 没有 `FAIL`（其第一条 `[FAIL]` 行作为原因） |
 | `adguardhome` | `upstream tcp://127.0.0.1:9053`、使用中国上游文件、不配置 fallback、不使用系统解析器 | `upstream tcp://127.0.0.1:5353 (dnssplitter-ng)`、没有中国上游文件、不配置 fallback、不使用系统解析器 |
-| `routing` | 经 `:53` 各查询一个国内名字和一个国外名字，从 AdGuardHome 查询日志看各自交给了哪个上游 | 同样的两个探测，然后 dnssplitter-ng 的 `mosdns_forward_query_total` 计数器必须各恰好加一（国内名字对应 `forward_china`，另一个对应 `forward_foreign`）；这里查询日志派不上用场（AdGuardHome 只有一个上游），也不能黑洞任何地址（AdGuardHome 会缓存 SERVFAIL）。指标 API 读不到、或者计数不是恰好加一，都是 `WARN` 而不是 `FAIL` |
+| `routing` | 经 `:53` 各查询一个国内名字和一个国外名字，从 AdGuardHome 查询日志看各自交给了哪个上游 | 同样的两个探测，然后 dnssplitter-ng 的 `mosdns_forward_query_total` 计数器必须分别增加“国内上游条数”（`forward_china`，并发查询每台国内上游）和 1（`forward_foreign`）；这里查询日志派不上用场（AdGuardHome 只有一个上游），也不能黑洞任何地址（AdGuardHome 会缓存 SERVFAIL）。指标 API 读不到是 `WARN`；任一计数没有增加是 `FAIL`；两个计数都有增加但数值不精确时，最多采样三轮以容忍并发 DNS 流量，仍有出入才给出带重查和修复方法的 `WARN` |
 | `china_dns` | 本包的 `china_dns`，以及与 WAN DNS 重叠的警告 | dnssplitter-ng 的 `china_dns`，报告为 `china_dns (dnssplitter-ng)`，以及同样的重叠警告 |
 
 汇总行 `ok=N warn=N fail=N` 和退出码（没有 FAIL 即为 0）在两种模式下相同。
@@ -140,7 +140,7 @@ dns-manager setup
 
 在 LuCI 中打开 **服务 → DNS Manager**。页面显示当前生效的分流模式、服务状态、自检结果、操作按钮（更新域名列表、提取热门域名、预热缓存、重启服务）、自定义域名列表和设置项。拥有 DNS Manager 写权限的会话还会在 AdGuardHome 区块看到 **打开 AdGuardHome** 按钮，它会在新标签页打开 AdGuardHome 并自动登录（见下文）。
 
-**分流模式** 设置（`split_mode`）是表单的第一个字段。修改它并 **保存并应用**，会为新模式运行一遍完整的 `dns-manager setup`——字段旁会写明这一点，因为这会重新配置 AdGuardHome：切到方案 C 时 AdGuardHome 被换成唯一的 dnssplitter-ng 上游并删除方案 B 的上游文件，切到方案 B 时重新生成并加载上游文件。**中国 DNS** 和 **中国域名列表地址** 两个字段只在方案 B 下显示，因为方案 C 里 dnssplitter-ng 有自己的 `china_dns`，也下载自己的列表。方案 C 下自定义域名编辑器换成一行提示——此模式下中国列表在 dnssplitter-ng 中配置——装了它的 LuCI 应用（`luci-app-dnssplitter-ng`）时还会给出到 dnssplitter-ng 页面的链接。状态区显示的是路由器实际运行的模式，它可能落后于表单里尚未保存的修改。方案 C 下 **更新域名列表** 按钮以及 `dns-manager update` / `rules` 都转给 dnssplitter-ng。
+**分流模式** 设置（`split_mode`）是表单的第一个字段。修改它并 **保存并应用**，会为新模式运行一遍完整的 `dns-manager setup`——字段旁会写明这一点，因为这会重新配置 AdGuardHome：切到方案 C 时 AdGuardHome 被换成唯一的 dnssplitter-ng 上游并删除方案 B 的上游文件，切到方案 B 时重新生成并加载上游文件。**中国 DNS** 和 **中国域名列表地址** 两个字段只在方案 B 下显示，因为方案 C 里 dnssplitter-ng 有自己的 `china_dns`，也下载自己的列表。**自定义中国域名**编辑器在两种模式下都保留在原位置；方案 C 下它直接写入 dnssplitter-ng 的自定义列表并重建中国域名列表。状态区显示的是路由器实际运行的模式，它可能落后于表单里尚未保存的修改。方案 C 下 **更新域名列表** 按钮以及 `dns-manager update` / `rules` 都转给 dnssplitter-ng。
 
 命令行：
 
@@ -212,7 +212,7 @@ AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UD
 - 和之前一样，AdGuardHome 不应答 AAAA 记录（`aaaa_disabled`）。
 - 上游列表放在 AdGuardHome 配置文件旁边，因为 OpenWrt 25.12 上的 AdGuardHome 运行在 procd jail 里，只能看到该目录（以及它的工作目录）。只要设置了这个文件，AdGuardHome 就完全无视 `upstream_dns` 设置，所以通用上游必须是文件里第一条非注释行。
 - dnscrypt-proxy 会丢弃所有超过 4096 字节的应答（2.1.15 的 `MaxDNSPacketSize`），因此应答更大的国外名字得不到回答，例如 `microsoft.com` 的 TXT 记录（4.7 KB）。这是 dnscrypt-proxy 的限制，与分流无关。
-- 方案 C 下自检用 dnssplitter-ng 的计数器证明分流，而计数器也会记下路由器自己发出的每一个查询：`routing` 一行报 `WARN` 并提示"background traffic?"时，请挑一个安静的时刻再跑一次 `dns-manager check`。
+- 方案 C 下自检用 dnssplitter-ng 的全局计数器证明分流，而开机后的缓存预热和其他客户端的查询也会改变计数。两个探针都有增量、但数值不精确时，自检会换新的随机域名最多重试三轮，每轮间隔 1 秒。仍有 `WARN` 时通常不需要改设置，等几秒再运行 `dns-manager check` 即可；如果在网络安静时仍反复出现，运行 `dns-manager setup` 后再检查，以恢复 AdGuardHome 的单上游配置。
 
 ## 待修复的已知问题
 
@@ -229,7 +229,7 @@ AdGuardHome 经 TCP 访问这些服务器，而且必须如此：它的普通 UD
 - 新安装和未显式设置 `split_mode` 时默认使用方案 C；已经显式写为 `agh` 的配置继续保留方案 B，不会在升级时悄悄改变你选定的分流模式。如果未安装 dnssplitter-ng，`setup` 会告警并回退方案 B，而不是让 AdGuardHome 失去上游。
 - `split_mode` 决定中国域名分流放在哪里（见"分流模式"）。方案 C 需要 dnssplitter-ng 软件包；切换命令是 `uci set dns-manager.main.split_mode=dnssplitter-ng; uci commit dns-manager; dns-manager setup`，切回时把值换成 `agh` 即可。
 - 方案 C 下 `dns-manager update` 和 `dns-manager rules` 转给 dnssplitter-ng；`chinalist_url`、`custom_domains` 和 `/etc/dns-manager/custom-chinalist.txt` 此时是方案 B 的设置。
-- LuCI 页面新增 **分流模式** 字段和模式指示；方案 C 下自定义域名编辑器换成了提示。
+- LuCI 页面新增 **分流模式** 字段和模式指示；**自定义中国域名** 编辑器在两种模式下都保留在原位置：方案 C 下写入 dnssplitter-ng 的 `custom-chinalist.txt` 并执行 `dnssplitter-ng rules`，用户不需要换一套配置界面。
 
 ## 从 0.3.x 升级
 

@@ -233,40 +233,51 @@ dm_split_counters() {
 # foreign probe the foreign counter.  The counters are read right before and right after
 # each probe - mosdns counts a query when it sends it upstream, before AdGuardHome sees
 # the answer - so only traffic inside those few milliseconds can distort them: a counter
-# that did not move is a failure, any other extra is reported as background traffic.  The
+# that did not move is a failure.  A nonzero but inexact delta is usually a concurrent
+# client or the boot-time cache warmup, so retry with fresh names before warning.  The
 # China counter grows by the number of China upstreams per lookup, because the engine
 # sends every China lookup to all of them at once and keeps the first answer.
 check_routing_split() {
-	local first cn_probe fx_probe cn0 k fx0 cn1 fx1 cn2 fx2 cn_d fx_d
+	local first cn_probe fx_probe cn0 k fx0 cn1 fx1 cn2 fx2 cn_d fx_d attempt counters
 	dm_running dnssplitter-ng && dm_running adguardhome || return 0
 	# A domain AdGuardHome's filters leave alone; a blocked one is answered locally and
 	# never reaches the engine.
 	first=$(awk '$0 == "qq.com" { print; exit }' "$DM_SPLIT_LIST")
 	[ -n "$first" ] || first=$(awk '!/^#/ && NF && $0 !~ /^full:/ { print; exit }' "$DM_SPLIT_LIST")
 	[ -n "$first" ] || return 0
-	set -- $(dm_split_counters) || { report WARN "routing" "cannot read the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics, routing unverified"; return 0; }
-	cn0=$1
-	k=$2
-	fx0=$3
-	cn_probe="dm-check-$RANDOM.$first"
-	fx_probe="dm-check-$RANDOM.example"
-	dig @127.0.0.1 -p 53 -q "$cn_probe" A +time=5 +tries=1 >/dev/null 2>&1
-	set -- $(dm_split_counters) || { report WARN "routing" "the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics stopped answering, routing unverified"; return 0; }
-	cn1=$1
-	fx1=$3
-	dig @127.0.0.1 -p 53 -q "$fx_probe" A +time=5 +tries=1 >/dev/null 2>&1
-	set -- $(dm_split_counters) || { report WARN "routing" "the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics stopped answering, routing unverified"; return 0; }
-	cn2=$1
-	fx2=$3
-	cn_d=$((cn1 - cn0))
-	fx_d=$((fx2 - fx1))
-	if [ "$cn_d" -eq 0 ] || [ "$fx_d" -eq 0 ]; then
-		report FAIL "routing" "the China probe moved the China counter by $cn_d and the foreign probe moved the foreign counter by $fx_d (AdGuardHome may bypass dnssplitter-ng) - run: dns-manager setup"
-	elif [ "$cn_d" -eq "$k" ] && [ "$fx_d" -eq 1 ]; then
-		report OK "routing" "China domains -> dnssplitter-ng -> China resolvers, everything else -> dnssplitter-ng -> tcp://127.0.0.1:9053 (by mosdns counters)"
-	else
-		report WARN "routing" "the China probe moved the China counter by $cn_d and the foreign probe by $fx_d; expected +$k and +1 exactly (background traffic or a wrong upstream)"
-	fi
+	for attempt in 1 2 3; do
+		# Let a short warmup/client burst finish instead of turning it into a warning.
+		[ "$attempt" = 1 ] || sleep 1
+		counters=$(dm_split_counters) || { report WARN "routing" "cannot read the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics, routing unverified"; return 0; }
+		set -- $counters
+		cn0=$1
+		k=$2
+		fx0=$3
+		cn_probe="dm-check-$RANDOM.$first"
+		fx_probe="dm-check-$RANDOM.example"
+		dig @127.0.0.1 -p 53 -q "$cn_probe" A +time=5 +tries=1 >/dev/null 2>&1
+		counters=$(dm_split_counters) || { report WARN "routing" "the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics stopped answering, routing unverified"; return 0; }
+		set -- $counters
+		cn1=$1
+		fx1=$3
+		dig @127.0.0.1 -p 53 -q "$fx_probe" A +time=5 +tries=1 >/dev/null 2>&1
+		counters=$(dm_split_counters) || { report WARN "routing" "the dnssplitter-ng metrics on http://$DM_SPLIT_API/metrics stopped answering, routing unverified"; return 0; }
+		set -- $counters
+		cn2=$1
+		fx2=$3
+		cn_d=$((cn1 - cn0))
+		fx_d=$((fx2 - fx1))
+		if [ "$cn_d" -eq 0 ] || [ "$fx_d" -eq 0 ]; then
+			report FAIL "routing" "the China probe moved the China counter by $cn_d and the foreign probe moved the foreign counter by $fx_d (AdGuardHome may bypass dnssplitter-ng) - run: dns-manager setup"
+			return 0
+		fi
+		if [ "$cn_d" -eq "$k" ] && [ "$fx_d" -eq 1 ]; then
+			report OK "routing" "China domains -> dnssplitter-ng -> China resolvers, everything else -> dnssplitter-ng -> tcp://127.0.0.1:9053 (by mosdns counters)"
+			return 0
+		fi
+	done
+	# Put the remedy first: LuCI's brief status truncates long detail lines.
+	report WARN "routing" "wait a few seconds and rerun: dns-manager check. If this repeats while the network is quiet, run: dns-manager setup, then check again. Three attempts saw China +$cn_d (expected +$k) and foreign +$fx_d (expected +1); startup warmup or client DNS traffic is the usual cause"
 }
 
 # Asks AdGuardHome for one name under a China domain and one foreign name, then reads

@@ -101,8 +101,11 @@ case "$1" in
 				;;
 
 			get_local_list)
+				dm_config
+				custom_file="$DM_CUSTOM_FILE"
+				[ "$DM_SPLIT_MODE" = dnssplitter-ng ] && custom_file="$DM_SPLIT_CUSTOM_FILE"
 				json_init
-				json_add_string data "$(cat "$DM_CUSTOM_FILE" 2>/dev/null)"
+				json_add_string data "$(cat "$custom_file" 2>/dev/null)"
 				json_dump
 				;;
 
@@ -188,10 +191,27 @@ case "$1" in
 				data=""
 				json_load "$(cat)" 2>/dev/null
 				json_get_var data "data"
-				mkdir -p "$DM_DIR"
-				printf '%s\n' "$data" | sed -e 's/\r$//' -e '/^[[:space:]]*$/d' > "$DM_CUSTOM_FILE"
-				output=$(SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh 2>&1)
-				code=$?
+				dm_config
+				custom_file="$DM_CUSTOM_FILE"
+				if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+					custom_file="$DM_SPLIT_CUSTOM_FILE"
+				fi
+				# The editor is the same in both modes; only the target list and the
+				# rebuild command differ.  Write atomically so a failed save cannot
+				# leave a half-written custom list behind.
+				tmp="$custom_file.tmp.$$"
+				if mkdir -p "$(dirname "$custom_file")" && printf '%s\n' "$data" | sed -e 's/\r$//' -e '/^[[:space:]]*$/d' > "$tmp" && chmod 0644 "$tmp" && mv -f "$tmp" "$custom_file"; then
+					if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
+						output=$(/usr/bin/dnssplitter-ng rules 2>&1)
+					else
+						output=$(SKIP_DOWNLOAD=1 /usr/share/dns-manager/generate-rules.sh 2>&1)
+					fi
+					code=$?
+				else
+					code=1
+					output="Error: cannot write $custom_file"
+					rm -f "$tmp"
+				fi
 				json_init
 				json_add_int code "$code"
 				json_add_string stdout "$output"
