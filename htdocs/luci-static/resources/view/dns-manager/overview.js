@@ -326,7 +326,7 @@ return view.extend({
 				(res && res.code === 0) ? 'info' : 'warning');
 		}).catch(function(err) {
 			ui.addTimeLimitedNotification(null,
-				E('p', {}, asText(_('dnssplitter-ng reload failed: ') + (err.message || err))), 8000, 'error');
+				E('p', {}, asText(_('dnssplitter-ng reload failed: %s').format(err.message || err))), 8000, 'error');
 		});
 	},
 
@@ -386,7 +386,7 @@ return view.extend({
 				var msg = ((res && res.stdout) || _('Done')).trim().replace(/\n/g, ' | ');
 				var ok = (res && res.code === 0);
 				if (reload && reload.code !== 0) {
-					msg = _('dnssplitter-ng reload failed: ') + ((reload.stdout || '').trim().replace(/\n/g, ' | ')) + ' | ' + msg;
+					msg = _('dnssplitter-ng reload failed: %s').format((reload.stdout || '').trim().replace(/\n/g, ' | ')) + ' | ' + msg;
 					ok = false;
 				}
 				ui.addTimeLimitedNotification(null, E('p', {}, asText(msg)), 8000, ok ? 'info' : 'warning');
@@ -439,7 +439,7 @@ return view.extend({
 				e2.appendChild(E('span', { 'style': 'font-size:12px;word-break:break-all' },
 					asText(_('dnssplitter-ng: ') + svc + (res.split_list_date ? ' | ' + res.split_list_date : ''))));
 				e2.appendChild(E('div', { 'style': 'font-size:12px;word-break:break-all' },
-					asText(_('China DNS: ') + (res.split_china_dns || '—'))));
+					asText(_('China DNS: %s').format(res.split_china_dns || '—'))));
 				if (res.split_installed === false)
 					e2.appendChild(E('div', { 'style': 'color:#f44336;font-size:12px' },
 						asText(_('The dnssplitter-ng package is not installed.'))));

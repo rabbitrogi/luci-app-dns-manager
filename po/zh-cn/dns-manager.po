@@ -154,11 +154,11 @@ msgstr "上游重新生成失败："
 msgid "China DNS changed - reloading dnssplitter-ng..."
 msgstr "中国 DNS 已变更——正在重新加载 dnssplitter-ng……"
 
-msgid "dnssplitter-ng reload failed: "
-msgstr "dnssplitter-ng 重新加载失败："
+msgid "dnssplitter-ng reload failed: %s"
+msgstr "dnssplitter-ng 重新加载失败：%s"
 
-msgid "China DNS: "
-msgstr "中国 DNS："
+msgid "China DNS: %s"
+msgstr "中国 DNS：%s"
 
 msgid "Only used in AdGuardHome mode; dnssplitter-ng downloads its own list."
 msgstr "仅在 AdGuardHome 模式下使用；dnssplitter-ng 会下载自己的列表。"
