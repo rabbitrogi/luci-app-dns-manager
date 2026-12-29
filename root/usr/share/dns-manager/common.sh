@@ -23,6 +23,7 @@ DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
 # and AdGuardHome sends everything to it.  The two packages only talk through these
 # paths, the CLI and the DNS port.
 DM_SPLIT_MODE="agh"
+DM_AGH_TIMEOUT=3
 DM_SPLIT_BIN="/usr/bin/dnssplitter-ng"
 DM_SPLIT_INIT="/etc/init.d/dnssplitter-ng"
 DM_SPLIT_LIST="/etc/dnssplitter-ng/china.list"
@@ -39,6 +40,8 @@ DM_CHINA_DNS=""
 DM_DNS=""
 DM_DNS_ERROR=""
 DM_URL=""
+DM_PROXY=""
+DM_PROXY_ERROR=""
 DM_MIN_DOMAINS=10000
 DM_TOP_COUNT=300
 DM_WARMUP_BATCH=20
@@ -93,6 +96,27 @@ dm_split_mode() {
 	esac
 }
 
+# AdGuardHome's upstream timeout, decided once by the split mode.  Plan C waits 8s:
+# the engine's mosdns forward holds a hung primary (9053) for 5s before its foreign
+# fallback (threshold 6000ms) answers, so 3s would return and cache SERVFAIL first.
+# With the optional DoT tier (dnssplitter-ng.main.dot_enabled=1) the chain is
+# 9053 -> 9054 -> 9055: the nested outer threshold is 12000ms, so 9054 can burn another
+# 5s before the third tier is even asked, and 9055 then needs its own response budget
+# on top.  8s would expire before 9055 answers and cache a SERVFAIL, so the timeout
+# goes to 15s.  Plan B keeps 3s so a dead China server costs at most one short stall
+# before the next one.
+dm_agh_timeout() {
+	local dot
+	case "$DM_SPLIT_MODE" in
+		dnssplitter-ng)
+			DM_AGH_TIMEOUT=8
+			dot=$(dm_get_split dot_enabled 0)
+			[ "$dot" = 1 ] && DM_AGH_TIMEOUT=15
+			;;
+		*) DM_AGH_TIMEOUT=3 ;;
+	esac
+}
+
 # The engine's listen address as AdGuardHome has to spell it: always tcp://, because
 # dnsproxy reads a UDP reply into a buffer sized by the client's advertised EDNS size
 # (dnsproxy#524), the same reason plan B forces tcp for its general upstream.
@@ -106,6 +130,7 @@ dm_split_upstream() {
 # split_mode of dnssplitter-ng must never leave AdGuardHome without a working upstream.
 dm_split_use_agh() {
 	DM_SPLIT_MODE="agh"
+	dm_agh_timeout
 	DM_UPSTREAMS_WANTED=""
 	DM_AGH_UPSTREAM="tcp://127.0.0.1:9053"
 }
@@ -113,12 +138,15 @@ dm_split_use_agh() {
 dm_config() {
 	DM_CHINA_DNS=$(dm_get china_dns "$DM_DEFAULT_CHINA_DNS")
 	DM_URL=$(dm_get chinalist_url "$DM_DEFAULT_URL")
+	DM_PROXY=$(dm_get dnscrypt_proxy "")
+	dm_normalize_proxy "$DM_PROXY"
 	DM_MIN_DOMAINS=$(dm_uint "$(dm_get min_domains 10000)" 10000 100000000)
 	DM_TOP_COUNT=$(dm_uint "$(dm_get top_domains_count 300)" 300 5000)
 	DM_WARMUP_BATCH=$(dm_uint "$(dm_get warmup_batch 20)" 20 500)
 	DM_WARMUP_ENABLED=$(dm_get warmup_enabled 1)
 	DM_LOCAL_NAMES=$(dm_get local_names 1)
 	dm_split_mode
+	dm_agh_timeout
 	DM_SPLIT_CHINA_DNS=$(dm_get_split china_dns "$DM_DEFAULT_CHINA_DNS")
 	DM_SPLIT_API=$(uci -q get dnssplitter-ng.main.api_listen)
 	DM_SPLIT_API="${DM_SPLIT_API:-127.0.0.1:5354}"
@@ -273,6 +301,56 @@ dm_parse_resolver() {
 	[ -n "$RES_PORT" ] || return 1
 	case "$RES_PORT" in ''|*[!0-9]*) return 1 ;; esac
 	[ "$RES_PORT" -ge 1 ] && [ "$RES_PORT" -le 65535 ] || return 1
+	return 0
+}
+
+# $1: value of dns-manager.main.dnscrypt_proxy.  Parsed once at the boundary into
+# DM_PROXY / DM_PROXY_ERROR: only a loopback socks5 URL survives into DM_PROXY, so a
+# broken or hostile value can never reach the TOML as prose.  Empty keeps the direct
+# primary.  Only TCP rides a SOCKS dialer, and dnscrypt-proxy resets its protocol to
+# UDP unless force_tcp is set, so setup writes force_tcp = true alongside the proxy.
+dm_normalize_proxy() {
+	local rest userinfo host port
+	DM_PROXY=""
+	DM_PROXY_ERROR=""
+	case "$1" in
+		'') return 0 ;;
+		socks5://*) rest="${1#socks5://}" ;;
+		*) DM_PROXY_ERROR="dnscrypt_proxy must be empty or a socks5:// URL"; return 1 ;;
+	esac
+	userinfo="${rest%%@*}"
+	if [ "$userinfo" != "$rest" ]; then
+		rest="${rest#*@}"
+		case "$userinfo" in
+			''|*[!A-Za-z0-9._~%:]*) DM_PROXY_ERROR="dnscrypt_proxy: invalid characters in the proxy credentials"; return 1 ;;
+		esac
+	fi
+	case "$rest" in
+		\[*\]:*)
+			host="${rest%%\]:*}"
+			host="${host#\[}"
+			port="${rest#*\]:}"
+			;;
+		\[*)
+			DM_PROXY_ERROR="dnscrypt_proxy needs a port, e.g. socks5://127.0.0.1:19053"; return 1 ;;
+		*)
+			host="${rest%%:*}"
+			port="${rest#*:}"
+			[ "$port" != "$rest" ] || { DM_PROXY_ERROR="dnscrypt_proxy needs a port, e.g. socks5://127.0.0.1:19053"; return 1; }
+			;;
+	esac
+	if [ "$host" = "::1" ]; then
+		:
+	elif [ "${host#127.}" != "$host" ] && dm_valid_ipv4 "$host"; then
+		:
+	else
+		DM_PROXY_ERROR="dnscrypt_proxy: only loopback proxies (127.x.x.x, ::1) are allowed, got '$host'"; return 1
+	fi
+	case "$port" in
+		''|*[!0-9]*) DM_PROXY_ERROR="dnscrypt_proxy: invalid port '$port'"; return 1 ;;
+	esac
+	[ "$port" -ge 1 ] && [ "$port" -le 65535 ] || { DM_PROXY_ERROR="dnscrypt_proxy: port '$port' is out of range"; return 1; }
+	DM_PROXY="$1"
 	return 0
 }
 
@@ -570,7 +648,7 @@ dm_json_configure() {
 # In plan C the per-domain entries are gone altogether: AdGuardHome has exactly one
 # upstream, the dnssplitter-ng listener, and no upstream file.
 dm_agh_invariants_ok() {
-	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="${1:-}" -D split="$DM_SPLIT_MODE" -e '
+	ucode -D upstream="$DM_AGH_UPSTREAM" -D ufile="${1:-}" -D split="$DM_SPLIT_MODE" -D timeout="$DM_AGH_TIMEOUT" -e '
 		import { readfile } from "fs";
 		let d = json(readfile("/dev/stdin"));
 		let bad = [];
@@ -578,6 +656,7 @@ dm_agh_invariants_ok() {
 		let general = filter(ups, (u) => index(u, "[/") != 0);
 		if (length(general) != 1 || general[0] != upstream) push(bad, "general upstreams are " + sprintf("%J", general));
 		if (split == "dnssplitter-ng" && length(ups) != 1) push(bad, "per-domain upstream entries are still in place: " + sprintf("%J", filter(ups, (u) => index(u, "[/") == 0)));
+		if ((d.upstream_timeout ?? 0) != +timeout) push(bad, "upstream_timeout is " + sprintf("%J", d.upstream_timeout ?? null));
 		if (length(d.fallback_dns ?? []) > 0) push(bad, "fallback_dns is " + sprintf("%J", d.fallback_dns));
 		if (d.use_private_ptr_resolvers) push(bad, "use_private_ptr_resolvers is true");
 		if ((d.upstream_dns_file ?? "") != ufile) push(bad, "upstream_dns_file is " + sprintf("%J", d.upstream_dns_file ?? ""));

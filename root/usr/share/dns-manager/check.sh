@@ -34,6 +34,11 @@ toml_line() {
 	grep -E "^[[:space:]]*$1[[:space:]]*=" "$DM_DNCRYPT_CONF" 2>/dev/null | head -1
 }
 
+# The value of an active (not commented out) toml key: what dnscrypt-proxy would use.
+toml_value() {
+	grep -E "^[[:space:]]*$1[[:space:]]*=" "$DM_DNCRYPT_CONF" 2>/dev/null | head -1 | sed "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*//; s/[[:space:]]*#.*$//"
+}
+
 check_dnsmasq() {
 	local port noresolv servers
 	port=$(uci -q get dhcp.@dnsmasq[0].port)
@@ -83,7 +88,7 @@ check_dhcp_options() {
 }
 
 check_dnscrypt() {
-	local v
+	local v display
 	if [ ! -f "$DM_DNCRYPT_CONF" ]; then
 		report FAIL "dnscrypt-proxy" "$DM_DNCRYPT_CONF not found"
 		return 0
@@ -104,6 +109,20 @@ check_dnscrypt() {
 	esac
 	v=$(toml_line forwarding_rules)
 	[ -z "$v" ] || report FAIL "dnscrypt-proxy" "forwarding_rules is active again ($v): China routing belongs to AdGuardHome - run: dns-manager setup"
+	if [ -n "$DM_PROXY_ERROR" ]; then
+		report FAIL "dnscrypt-proxy" "$DM_PROXY_ERROR"
+	elif [ -n "$DM_PROXY" ]; then
+		display=${DM_PROXY##*@}
+		v=$(toml_value proxy)
+		if [ "$v" = "'$DM_PROXY'" ] && [ "$(toml_value force_tcp)" = true ]; then
+			report OK "dnscrypt-proxy" "primary via SOCKS $display (SOCKS carries TCP only, force_tcp = true)"
+		else
+			report FAIL "dnscrypt-proxy" "proxy is $v with force_tcp = $(toml_value force_tcp), expected proxy = '$DM_PROXY' and force_tcp = true (SOCKS carries TCP only) - run: dns-manager setup"
+		fi
+	else
+		v=$(toml_value proxy)
+		[ -z "$v" ] || report FAIL "dnscrypt-proxy" "proxy is active ($v) while dnscrypt_proxy is empty: the primary would point at a listener that is gone - run: dns-manager setup"
+	fi
 	if dm_running dnscrypt-proxy; then
 		report OK "dnscrypt-proxy" "running"
 	else
@@ -330,6 +349,14 @@ check_china_dns() {
 	if [ "$DM_SPLIT_MODE" = dnssplitter-ng ]; then
 		source="china_dns (dnssplitter-ng)"
 		DM_CHINA_DNS="$DM_SPLIT_CHINA_DNS"
+		# The engine accepts encrypted hostname upstreams and owns their bootstrap
+		# validation; plan B's IP-only parser would reject a valid plan-C DoT/DoH URL.
+		if "$DM_SPLIT_BIN" render >/dev/null 2>&1; then
+			report OK "$source" "$DM_CHINA_DNS (validated by the dnssplitter-ng renderer)"
+		else
+			report FAIL "$source" "dnssplitter-ng rejected the upstream configuration - run: dnssplitter-ng render"
+		fi
+		return 0
 	fi
 	if ! dm_normalize_dns "$DM_CHINA_DNS"; then
 		report FAIL "$source" "$DM_DNS_ERROR"

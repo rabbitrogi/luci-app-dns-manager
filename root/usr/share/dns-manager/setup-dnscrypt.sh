@@ -15,27 +15,33 @@ dm_toml_get() {
 }
 
 set_key() {
-	local line
+	local line sec
 	line=$(line_of "$1")
 	if [ -n "$line" ]; then
 		sed -i "${line}s|.*|$1 = $2|" "$DM_DNCRYPT_CONF"
+	# A key that exists nowhere must not land inside the first [section]: insert it above.
+	elif sec=$(grep -nE '^\[' "$DM_DNCRYPT_CONF" | head -1 | cut -d: -f1) && [ -n "$sec" ]; then
+		awk -v sec="$sec" -v key="$1 = $2" 'NR == sec { print key } { print }' "$DM_DNCRYPT_CONF" > "$DM_DNCRYPT_CONF.tmp" && mv "$DM_DNCRYPT_CONF.tmp" "$DM_DNCRYPT_CONF"
 	else
 		printf '\n%s = %s\n' "$1" "$2" >> "$DM_DNCRYPT_CONF"
 	fi
 }
 
 # $1: key that has to stay unused.  Its active line becomes a comment that keeps the value,
-# because a deleted line would be back as soon as anything sets the key again.
+# because a deleted line would be back as soon as anything sets the key again.  The key
+# stays right behind the # so that line_of finds it again when the key is re-enabled.
 comment_key() {
-	local line
+	local line reason="${2:-China routing lives in AdGuardHome}"
 	line=$(grep -nE "^[[:space:]]*$1[[:space:]]*=" "$DM_DNCRYPT_CONF" | head -1 | cut -d: -f1)
 	[ -n "$line" ] || return 0
-	sed -i "${line}s|^[[:space:]]*$1[[:space:]]*=[[:space:]]*\(.*\)$|# dns-manager: disabled, China routing lives in AdGuardHome - $1 = \1|" "$DM_DNCRYPT_CONF"
+	sed -i "${line}s|^[[:space:]]*$1[[:space:]]*=[[:space:]]*\(.*\)$|#$1 = \1 # dns-manager: disabled, $reason|" "$DM_DNCRYPT_CONF"
 }
 
 run() {
 	local before first=0
 	[ -f "$DM_DNCRYPT_CONF" ] || dm_die "$DM_DNCRYPT_CONF not found - is dnscrypt-proxy2 installed?"
+	dm_config
+	[ -z "$DM_PROXY_ERROR" ] || dm_die "$DM_PROXY_ERROR"
 	before=$(md5sum < "$DM_DNCRYPT_CONF")
 
 	if [ ! -f "$MARKER" ]; then
@@ -61,6 +67,18 @@ run() {
 	# 0.3.x split the China domains here; AdGuardHome does that now, and a second split
 	# in dnscrypt-proxy would send the same query to the China resolvers twice.
 	[ -z "$(dm_toml_get forwarding_rules)" ] || comment_key forwarding_rules
+
+	# The optional SOCKS route of the primary, applied on every run so a changed or
+	# removed dnscrypt_proxy cannot leave stale settings behind.  The listener comes
+	# from geo-split (dnscrypt-primary at 127.0.0.1:19053, proxy DNS出口).  Both keys
+	# go together: the SOCKS dialer carries TCP only and dnscrypt-proxy resets its
+	# protocol to UDP unless force_tcp is set.
+	if [ -n "$DM_PROXY" ]; then
+		set_key proxy "'$DM_PROXY'"
+		[ "$(dm_toml_get force_tcp)" = true ] || set_key force_tcp true
+	else
+		comment_key proxy "no dnscrypt_proxy is configured"
+	fi
 
 	[ "$(md5sum < "$DM_DNCRYPT_CONF")" = "$before" ] && { [ "$first" = 1 ] && dm_say "dnscrypt-proxy: configuration already compliant"; return 1; }
 	dm_say "dnscrypt-proxy: configuration written"
