@@ -178,6 +178,7 @@ Without the password this app leaves AdGuardHome untouched: `dns-manager check` 
 | `warmup_batch` | `20` | parallel queries while warming the cache |
 | `warmup_enabled` | `1` | warm the cache when the WAN comes up |
 | `local_names` | `1` | answer LAN host names from AdGuardHome |
+| `dnscrypt_proxy` | empty | optional: route the primary dnscrypt-proxy through a loopback SOCKS5 proxy, for example `socks5://127.0.0.1:19053` (that listener is supplied by geo-split's DNS出口 service). Applied with `force_tcp = true` on every setup run, because dnscrypt-proxy's SOCKS proxying covers TCP only. Only loopback addresses (`127.x.x.x`, `::1`) are accepted. Empty (the default) keeps the direct primary and disables any active `proxy` line, so the primary is never left pointing at a removed listener |
 
 ### Choosing `china_dns`
 
@@ -236,7 +237,7 @@ Known problems that are not fixed yet, listed here so that they are not forgotte
 - The China split moves from dnscrypt-proxy's forwarding rules to AdGuardHome. The setup generates the upstream list, makes AdGuardHome load it, disables `forwarding_rules` in `dnscrypt-proxy.toml` (the line stays as a comment), restarts dnscrypt-proxy and deletes the obsolete `forwarding-rules.txt`. `dns-manager check` reports a failure while `forwarding_rules` is still active.
 - AdGuardHome asks the `china_dns` servers over TCP itself, with one upstream entry per domain and server.
 - A missing custom list is seeded from `custom_domains` again (0.3.0 had lost this).
-- `upstream_timeout` of AdGuardHome is set to 3 seconds so that a dead China server costs at most one short stall before the next one is tried.
+- `upstream_timeout` of AdGuardHome is 15 seconds in plan C when the optional DoT tier is on (`dnssplitter-ng.main.dot_enabled=1`), 8 seconds otherwise. With the tier the engine's foreign fallback chain is 9053 -> 9054 -> 9055: a hung 9053 can burn 5s and the nested outer threshold of 12000ms lets 9054 burn another 5s before the third tier is even asked, which then needs its own response budget - 8s would expire before 9055 answers and AdGuardHome would cache a SERVFAIL first. Without the tier the 8 seconds still wait out the 5s hung primary plus the 6000ms fallback threshold. Plan B keeps 3 seconds so that a dead China server costs at most one short stall before the next one is tried.
 
 ## Upgrading from 0.2.x
 

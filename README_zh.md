@@ -178,6 +178,7 @@ dns-manager setup
 | `warmup_batch` | `20` | 预热时的并发查询数 |
 | `warmup_enabled` | `1` | WAN 就绪后预热缓存 |
 | `local_names` | `1` | 由 AdGuardHome 应答局域网主机名 |
+| `dnscrypt_proxy` | 空 | 可选：让主 dnscrypt-proxy 经回环 SOCKS5 代理转发，例如 `socks5://127.0.0.1:19053`（该监听由 geo-split 的 DNS出口 服务提供）。每次运行 setup 时都会连同 `force_tcp = true` 一起写入，因为 dnscrypt-proxy 的 SOCKS 代理只覆盖 TCP。仅接受回环地址（`127.x.x.x`、`::1`）。为空（默认）时保持主直连，并停用任何已生效的 `proxy` 行，主上游绝不会指向已经消失的监听 |
 
 ### 如何选择 `china_dns`
 
@@ -236,7 +237,7 @@ dns-manager setup
 - 中国域名分流从 dnscrypt-proxy 的转发规则搬到 AdGuardHome：设置会生成上游列表并让 AdGuardHome 加载，禁用 `dnscrypt-proxy.toml` 里的 `forwarding_rules`（该行保留为注释），重启 dnscrypt-proxy，并删除已无用的 `forwarding-rules.txt`。`forwarding_rules` 仍生效期间 `dns-manager check` 会报失败。
 - 国内 DNS 服务器由 AdGuardHome 直接经 TCP 访问，每个域名、每台服务器各一条上游。
 - 自定义列表不存在时重新用 `custom_domains` 写入（0.3.0 丢掉了这一步）。
-- AdGuardHome 的 `upstream_timeout` 设为 3 秒：一台国内 DNS 挂掉时，最多短暂卡一次就换下一台。
+- 方案 C 下启用可选 DoT 层（`dnssplitter-ng.main.dot_enabled=1`）时 AdGuardHome 的 `upstream_timeout` 为 15 秒，否则为 8 秒。启用后引擎的国外回退链为 9053 -> 9054 -> 9055：挂死的 9053 最多耗 5 秒，嵌套的外层阈值 12000ms 又允许 9054 再耗 5 秒，然后才轮到第三层应答，而第三层自身还需要响应预算——8 秒会在 9055 应答前到期，AdGuardHome 会先缓存 SERVFAIL。未启用时 8 秒仍够等完 5 秒的主上游加 6000ms 的回退阈值。方案 B 保持 3 秒：一台国内 DNS 挂掉时，最多短暂卡一次就换下一台。
 
 ## 从 0.2.x 升级
 
