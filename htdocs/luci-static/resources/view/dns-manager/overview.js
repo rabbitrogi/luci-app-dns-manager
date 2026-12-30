@@ -16,14 +16,39 @@ var callRestartDnp = rpc.declare({ object: 'dns-manager', method: 'restart_dnp' 
 var callRestartAgh = rpc.declare({ object: 'dns-manager', method: 'restart_agh' });
 var callReloadSplit = rpc.declare({ object: 'dns-manager', method: 'reload_split' });
 var callSetup      = rpc.declare({ object: 'dns-manager', method: 'setup' });
+var callApplyPreset = rpc.declare({ object: 'dns-manager', method: 'apply_preset', params: ['preset', 'host'] });
 
 var MODE_AGH = 'agh';
 var MODE_SPLIT = 'dnssplitter-ng';
+var PRESET_UNICOM = 'beijing-unicom';
+var PRESET_MOBILE = 'beijing-mobile';
+var PRESET_CUSTOM = 'custom-intranet';
 // Mirrors DM_DEFAULT_URL in common.sh: configs written before the option existed have none.
 var DEFAULT_CHINALIST_URL = 'https://raw.githubusercontent.com/pexcn/daily/gh-pages/chinalist/chinalist.txt';
 
 var asText = function(s) {
 	return [ String(s == null ? '' : s) ];
+};
+
+// A multi-label hostname label check shared by the preset host and the
+// scheme-form upstream entries.  minLabels 2 for public dedicated endpoints,
+// 1 where an intranet resolver may be a single label.
+var hostnameOk = function(s, minLabels) {
+	if (!/^[A-Za-z0-9.-]+$/.test(s) || s.charAt(0) === '.' || /\.$|\.\./.test(s) || s.length > 253)
+		return false;
+	var labels = s.split('.');
+	if (labels.length < minLabels)
+		return false;
+
+	return labels.every(function(l) {
+		return l.length > 0 && l.length <= 63 && l.charAt(0) !== '-' && l.charAt(l.length - 1) !== '-';
+	});
+};
+
+// Mirrors preset_check_host in the rpcd backend: a bare multi-label hostname,
+// no scheme, port, path or spaces, not an IP literal.
+var isValidPresetHost = function(s) {
+	return hostnameOk(s, 2) && !isIPv4(s);
 };
 
 var isIPv4 = function(s) {
@@ -38,9 +63,11 @@ var isPort = function(s) {
 	return /^\d{1,5}$/.test(s) && parseInt(s, 10) >= 1 && parseInt(s, 10) <= 65535;
 };
 
-// Mirrors dm_parse_resolver in common.sh: IPv4, IPv4:port, bare IPv6, [IPv6] or [IPv6]:port.
+// Mirrors dm_parse_resolver in common.sh: IPv4, IPv4:port, bare IPv6, [IPv6] or
+// [IPv6]:port, plus the tcp:// tls:// https:// scheme forms dnssplitter-ng
+// documents for its china_dns.
 var validateResolvers = function(section_id, value) {
-	var parts, i, item, host, port, idx;
+	var parts, i, item, host, port, idx, m, mb, scheme, hp, hpHost, hpPort, ci;
 
 	if (!value)
 		return _('Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53');
@@ -50,6 +77,42 @@ var validateResolvers = function(section_id, value) {
 		item = parts[i].trim();
 		if (item === '')
 			continue;
+
+		// scheme://host[:port][/path] entries: dnssplitter-ng/mosdns pass tcp://,
+		// tls:// and https:// upstreams through as-is, and a preset stores its
+		// dedicated host in exactly these forms.
+		m = /^([a-z]+):\/\/([^/]+)(\/.*)?$/i.exec(item);
+		if (m) {
+			scheme = m[1].toLowerCase();
+			if (scheme !== 'tcp' && scheme !== 'tls' && scheme !== 'https')
+				return _('Invalid upstream entry: %s').format(item);
+
+			hp = m[2];
+			if (hp.charAt(0) === '[') {
+				mb = /^\[([0-9A-Fa-f:.]+)\](?::(\d{1,5}))?$/.exec(hp);
+				if (!mb || !isIPv6(mb[1]))
+					return _('Invalid upstream entry: %s').format(item);
+			}
+			else {
+				ci = hp.indexOf(':');
+				if (ci < 0) {
+					hpHost = hp;
+					hpPort = '';
+				}
+				else {
+					// a bare IPv6 has several colons and no port
+					if (hp.indexOf(':', ci + 1) >= 0)
+						return _('Invalid upstream entry: %s').format(item);
+					hpHost = hp.slice(0, ci);
+					hpPort = hp.slice(ci + 1);
+				}
+				if (!isIPv4(hpHost) && !hostnameOk(hpHost, 1))
+					return _('Invalid upstream entry: %s').format(item);
+				if (hpPort !== '' && !isPort(hpPort))
+					return _('Invalid upstream entry: %s').format(item);
+			}
+			continue;
+		}
 
 		if (item.charAt(0) === '[') {
 			if (!/^\[[0-9A-Fa-f:.]+\](:\d{1,5})?$/.test(item))
@@ -97,6 +160,23 @@ var validateRange = function(max) {
 	};
 };
 
+// Mirrors preset_check_host in the rpcd backend: a bare multi-label hostname,
+// no scheme, port, path or spaces, not an IP literal.
+var isValidPresetHost = function(s) {
+	if (!/^[A-Za-z0-9.-]+$/.test(s))
+		return false;
+	if (s.charAt(0) === '.' || /\.$|\.\./.test(s))
+		return false;
+	if (isIPv4(s))
+		return false;
+	if (s.indexOf('.') < 0 || s.length > 253)
+		return false;
+
+	return s.split('.').every(function(l) {
+		return l.length > 0 && l.length <= 63 && l.charAt(0) !== '-' && l.charAt(l.length - 1) !== '-';
+	});
+};
+
 return view.extend({
 	load: function() {
 		return Promise.all([
@@ -120,6 +200,10 @@ return view.extend({
 		};
 		this.topCount = uci.get('dns-manager', 'main', 'top_domains_count') || '300';
 		this.splitMode = this._orig.split_mode;
+		// 'preset' is this app's own option; 'dns_failover_profile' is written by
+		// the customization layer's uci-defaults, so show whichever is present.
+		this.activePreset = uci.get('dns-manager', 'main', 'preset')
+			|| uci.get('dns-manager', 'main', 'dns_failover_profile') || '';
 
 		var m = new form.Map('dns-manager', _('DNS Manager'),
 			_('AdGuardHome split routing + dnscrypt-proxy encrypted upstream + cache warmup'));
@@ -144,7 +228,7 @@ return view.extend({
 		var modeOpt = o;
 
 		o = s.option(form.Value, 'china_dns', _('China DNS'),
-		_('Comma separated IP[:port] list for the domains in the China list, used in both routing modes. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose (a company DNS, for example). AdGuardHome mode: one upstream entry per domain and server, asked over TCP (its UDP upstreams drop answers larger than the client asks for, AdguardTeam/dnsproxy#524), so every server must answer on TCP/53 (119.29.29.29 does not from many networks). dnssplitter-ng mode: saved as that package\'s china_dns, queried over UDP, and its service is reloaded.'));
+		_('Comma separated IP[:port] list for the domains in the China list, used in both routing modes. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose (a company DNS, for example). AdGuardHome mode: one upstream entry per domain and server, asked over TCP (its UDP upstreams drop answers larger than the client asks for, AdguardTeam/dnsproxy#524), so every server must answer on TCP/53 (119.29.29.29 does not from many networks). dnssplitter-ng mode: saved as that package\'s china_dns, queried over UDP, and its service is reloaded. Encrypted forms are also accepted: tcp://host[:port], tls://host[:port] and https://host[:port][/path].'));
 		o.validate = validateResolvers;
 		o.cfgvalue = L.bind(function(section_id) {
 			return this.chinaDnsGet(uci.get('dns-manager', section_id, 'split_mode') || MODE_SPLIT);
@@ -184,6 +268,7 @@ return view.extend({
 			var statusEl = self.buildStatus();
 			var actionEl = self.buildActions(self.topCount);
 			var customEl = self.buildCustomDomains(self.customContent);
+			var presetEl = self.buildPresets();
 
 			self.pollFn = function() {
 				if (!document.body.contains(statusEl)) {
@@ -203,7 +288,7 @@ return view.extend({
 			};
 			setTimeout(function() { poll.add(self.pollFn, 5); }, 0);
 
-			return E('div', {}, [statusEl, actionEl, customEl, mapEl]);
+			return E('div', {}, [statusEl, actionEl, customEl, presetEl, mapEl]);
 		});
 	},
 
@@ -212,13 +297,14 @@ return view.extend({
 			E('h3', {}, asText(_('Custom China Domains'))),
 			E('div', { 'class': 'cbi-section-descr', 'id': 'dm-custom-descr' },
 				asText(_('One domain per line. Merged with the downloaded chinalist on update.'))),
+			// Soft wrap: long comments and domains fold inside the card instead of
+			// scrolling out of view (wrap="off" is what clipped them).
 			E('p', {}, E('textarea', {
 				'id': 'sys-custom-domains',
 				'class': 'cbi-input-textarea',
-				'style': 'width:100%',
+				'style': 'width:100%;overflow-wrap:anywhere',
 				'rows': 10,
-				'spellcheck': 'false',
-				'wrap': 'off'
+				'spellcheck': 'false'
 			}, asText(content || '')))
 		]);
 
@@ -292,6 +378,173 @@ return view.extend({
 			h.appendChild(document.createTextNode(mode === MODE_SPLIT ? _('dnssplitter-ng') : _('China Upstreams')));
 		}
 		this.applyCustomMode(mode);
+	},
+
+	// Plain DOM on purpose, like the custom-domain editor: the preset stays
+	// independent of the Basic Settings form, so Save & Apply and Reset never
+	// stage or rewrite one.
+	buildPresets: function() {
+		var self = this;
+
+		var select = E('select', { 'id': 'dm-preset-select', 'class': 'cbi-input-select' }, [
+			E('option', { 'value': PRESET_UNICOM }, asText(_('Beijing Unicom'))),
+			E('option', { 'value': PRESET_MOBILE }, asText(_('Beijing Mobile'))),
+			E('option', { 'value': PRESET_CUSTOM }, asText(_('Custom Intranet')))
+		]);
+		select.value = (this.activePreset === PRESET_MOBILE || this.activePreset === PRESET_CUSTOM)
+			? this.activePreset : PRESET_UNICOM;
+
+		// Never pre-filled: the committed dedicated host is not echoed back.
+		var hostInput = E('input', {
+			'id': 'dm-preset-host',
+			'class': 'cbi-input-text',
+			'type': 'text',
+			'placeholder': 'your-host.example.com',
+			'autocomplete': 'off',
+			'spellcheck': 'false',
+			'size': 30
+		});
+		var hostSpan = E('span', { 'id': 'dm-preset-host-wrap', 'style': 'white-space:nowrap' }, [
+			E('label', { 'for': 'dm-preset-host' }, asText(_('Dedicated host'))),
+			hostInput
+		]);
+
+		var status = E('span', { 'id': 'dm-preset-status', 'style': 'font-size:13px' });
+
+		var applyBtn = E('button', {
+			'class': 'cbi-button cbi-button-apply',
+			'id': 'dm-preset-apply',
+			'click': function(ev) { self.handleApplyPreset(ev); }
+		}, asText(_('Apply Preset')));
+
+		var noteEl = E('div', { 'class': 'cbi-section-descr', 'style': 'margin-top:4px' }, []);
+
+		var wrap = E('div', { 'class': 'cbi-section', 'id': 'dm-preset' }, [
+			E('style', {},
+				'.dm-pr{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin:10px 0}' +
+				'.dm-pr label{margin-right:4px;font-weight:bold}' +
+				// .cbi-section carries no padding in argon: text blocks inset
+				// themselves with --section-inset. The row, the active line and the
+				// custom-domain editor get the same inset; the placeholder is pinned
+				// to the theme token so it stays legible in dark mode.
+				'#dm-preset > p,#dm-preset > .dm-pr,#dm-custom > p{padding:0 var(--section-inset)}' +
+				'#dm-preset-host::placeholder{color:var(--placeholder-color);opacity:1}'),
+			E('h3', {}, asText(_('Configuration Preset'))),
+			E('div', { 'class': 'cbi-section-descr' }, asText(_(
+				'Applies a ready-made upstream profile right away, independently of the Basic Settings form: Save & Apply never writes a preset. All presets enable the direct and DoT fallback hops, 24 h server evaluations, the DNS-exit SOCKS route and force TCP.'))),
+			E('p', { 'style': 'margin:0' }, [
+				E('span', {}, asText(_('Active preset:') + ' ')),
+				E('b', { 'id': 'dm-preset-active' }, asText(this.presetName(this.activePreset)))
+			]),
+			E('div', { 'class': 'dm-pr', 'id': 'dm-preset-row' }, [
+				E('label', { 'for': 'dm-preset-select' }, asText(_('Profile'))),
+				select,
+				hostSpan,
+				applyBtn,
+				status
+			]),
+			noteEl
+		]);
+
+		this.presetSelect = select;
+		this.presetHost = hostInput;
+		this.presetHostWrap = hostSpan;
+		this.presetStatus = status;
+		this.presetNote = noteEl;
+		select.addEventListener('change', function() { self.updatePresetControls(); });
+		this.updatePresetControls();
+		return wrap;
+	},
+
+	presetName: function(v) {
+		switch (v) {
+			case PRESET_UNICOM: return _('Beijing Unicom');
+			case PRESET_MOBILE: return _('Beijing Mobile');
+			case PRESET_CUSTOM: return _('Custom Intranet');
+		}
+		return _('Not set (manual)');
+	},
+
+	updatePresetControls: function() {
+		var custom = this.presetSelect.value === PRESET_CUSTOM;
+		this.presetHostWrap.style.display = custom ? 'none' : '';
+		var note = this.presetNote;
+		if (!note)
+			return;
+		note.innerHTML = '';
+		note.appendChild(document.createTextNode(custom
+			? _('Keeps the current China DNS and fallback (for example a corporate intranet resolver); only the shared settings are applied.')
+			: (this.presetSelect.value === PRESET_UNICOM
+				? _('Builds a dedicated DoT primary plus a dedicated DoH fallback from the dedicated Ali HTTPDNS hostname.')
+				: _('Builds a dedicated DoH primary plus a dedicated DoT fallback from the dedicated Ali HTTPDNS hostname.'))));
+	},
+
+	handleApplyPreset: function(ev) {
+		var self = this;
+		var b = ev.currentTarget;
+		var preset = this.presetSelect.value;
+		var needHost = preset !== PRESET_CUSTOM;
+		var host = this.presetHost.value.trim();
+		var status = this.presetStatus;
+
+		status.innerHTML = '';
+		if (needHost && !isValidPresetHost(host)) {
+			status.appendChild(E('span', { 'style': 'color:red' }, asText(host === ''
+				? _('This preset needs a dedicated Ali HTTPDNS hostname.')
+				: _('Enter a valid hostname (letters, digits, dots, hyphens), e.g. your-host.example.com.'))));
+			this.presetHost.focus();
+			return Promise.resolve();
+		}
+
+		b.disabled = true;
+		b.textContent = _('Applying...');
+		var restore = function() {
+			b.disabled = false;
+			b.textContent = _('Apply Preset');
+		};
+
+		return callApplyPreset(preset, needHost ? host : '').then(function(res) {
+			var code = (res && res.code != null) ? res.code : 0;
+			var msg = ((res && res.stdout) || '').trim();
+			restore();
+			status.innerHTML = '';
+			if (code === 0) {
+				status.appendChild(E('span', { 'style': 'color:green' }, asText(msg || _('Applied'))));
+				self.activePreset = preset;
+				var el = document.getElementById('dm-preset-active');
+				if (el) {
+					el.innerHTML = '';
+					el.appendChild(document.createTextNode(self.presetName(preset)));
+				}
+				self.presetHost.value = '';
+				return self.syncFormAfterPreset();
+			}
+			status.appendChild(E('span', { 'style': 'color:red' }, asText(msg || _('Error: apply failed'))));
+		}).catch(function(err) {
+			restore();
+			status.innerHTML = '';
+			status.appendChild(E('span', { 'style': 'color:red' }, asText(_('Error: ') + (err.message || err))));
+		});
+	},
+
+	// A preset commits UCI behind LuCI's back: refresh the caches and align the
+	// China DNS field and _orig, so a later Save & Apply does not clobber the
+	// preset with a stale value. A field the user has typed into stays theirs.
+	syncFormAfterPreset: function() {
+		var self = this;
+		var before = this._orig.china_dns;
+		uci.unload('dns-manager');
+		uci.unload('dnssplitter-ng');
+		return Promise.all([
+			uci.load('dns-manager'),
+			L.resolveDefault(uci.load('dnssplitter-ng'), null)
+		]).then(function() {
+			var committed = self.chinaDnsGet(self._orig.split_mode);
+			var el = document.getElementById('cbid.dns-manager.main.china_dns');
+			if (el && el.value === before)
+				el.value = committed;
+			self._orig.china_dns = committed;
+		});
 	},
 
 	handleSave: function(ev) {

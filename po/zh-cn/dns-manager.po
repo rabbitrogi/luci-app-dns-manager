@@ -19,8 +19,8 @@ msgstr "基本设置"
 msgid "China DNS"
 msgstr "中国 DNS"
 
-msgid "Comma separated IP[:port] list for the domains in the China list, used in both routing modes. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose (a company DNS, for example). AdGuardHome mode: one upstream entry per domain and server, asked over TCP (its UDP upstreams drop answers larger than the client asks for, AdguardTeam/dnsproxy#524), so every server must answer on TCP/53 (119.29.29.29 does not from many networks). dnssplitter-ng mode: saved as that package's china_dns, queried over UDP, and its service is reloaded."
-msgstr "逗号分隔的 IP[:端口] 列表，用于解析中国域名列表中的域名，两种分流模式都使用。除非你在此显式填写（例如公司内网 DNS），否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 模式：每个域名、每台服务器各一条上游，经 TCP 访问（它的 UDP 上游会丢弃超过客户端宣告大小的应答，AdguardTeam/dnsproxy#524），因此列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。dnssplitter-ng 模式：保存为该软件包的 china_dns，经 UDP 查询，保存后自动重新加载它的服务。"
+msgid "Comma separated IP[:port] list for the domains in the China list, used in both routing modes. ISP-assigned DNS (from PPPoE/DHCP) is never used unless you list it here on purpose (a company DNS, for example). AdGuardHome mode: one upstream entry per domain and server, asked over TCP (its UDP upstreams drop answers larger than the client asks for, AdguardTeam/dnsproxy#524), so every server must answer on TCP/53 (119.29.29.29 does not from many networks). dnssplitter-ng mode: saved as that package's china_dns, queried over UDP, and its service is reloaded. Encrypted forms are also accepted: tcp://host[:port], tls://host[:port] and https://host[:port][/path]."
+msgstr "逗号分隔的 IP[:端口] 列表，用于解析中国域名列表中的域名，两种分流模式都使用。除非你在此显式填写（例如公司内网 DNS），否则绝不会使用 PPPoE/DHCP 下发的运营商 DNS。AdGuardHome 模式：每个域名、每台服务器各一条上游，经 TCP 访问（它的 UDP 上游会丢弃超过客户端宣告大小的应答，AdguardTeam/dnsproxy#524），因此列出的每台服务器都必须应答 TCP/53（119.29.29.29 在多数网络不可达）。dnssplitter-ng 模式：保存为该软件包的 china_dns，经 UDP 查询，保存后自动重新加载它的服务。也接受加密形式：tcp://host[:port]、tls://host[:port] 和 https://host[:port][/path]。"
 
 msgid "Expecting one or more IP[:port] entries, e.g. 223.5.5.5:53, 223.6.6.6:53"
 msgstr "请填写一个或多个 IP[:端口]，例如 223.5.5.5:53, 223.6.6.6:53"
@@ -198,3 +198,57 @@ msgstr "分流模式已变更——正在为逐域名分流重新配置 AdGuardH
 
 msgid "Mode switch failed: "
 msgstr "模式切换失败："
+
+msgid "Configuration Preset"
+msgstr "配置预设"
+
+msgid "Applies a ready-made upstream profile right away, independently of the Basic Settings form: Save & Apply never writes a preset. All presets enable the direct and DoT fallback hops, 24 h server evaluations, the DNS-exit SOCKS route and force TCP."
+msgstr "立即套用一份现成的上游配置档案，独立于基本设置表单：“保存并应用”不会写入预设。所有预设都会启用直连与 DoT 兜底跳、24 小时服务器评估、DNS 出口 SOCKS 链路和强制 TCP。"
+
+msgid "Active preset:"
+msgstr "当前预设："
+
+msgid "Not set (manual)"
+msgstr "未设置（手动）"
+
+msgid "Profile"
+msgstr "配置方案"
+
+msgid "Beijing Unicom"
+msgstr "北京联通"
+
+msgid "Beijing Mobile"
+msgstr "北京移动"
+
+msgid "Custom Intranet"
+msgstr "自定义内网"
+
+msgid "Dedicated host"
+msgstr "专用主机"
+
+msgid "Apply Preset"
+msgstr "应用预设"
+
+msgid "Applying..."
+msgstr "正在应用…"
+
+msgid "Applied"
+msgstr "已应用"
+
+msgid "This preset needs a dedicated Ali HTTPDNS hostname."
+msgstr "此预设需要专用的阿里 HTTPDNS 主机名。"
+
+msgid "Enter a valid hostname (letters, digits, dots, hyphens), e.g. your-host.example.com."
+msgstr "请输入有效的主机名（字母、数字、点、连字符），例如 your-host.example.com。"
+
+msgid "Builds a dedicated DoT primary plus a dedicated DoH fallback from the dedicated Ali HTTPDNS hostname."
+msgstr "由专用阿里 HTTPDNS 主机名构建专用 DoT 主上游和专用 DoH 备用上游。"
+
+msgid "Builds a dedicated DoH primary plus a dedicated DoT fallback from the dedicated Ali HTTPDNS hostname."
+msgstr "由专用阿里 HTTPDNS 主机名构建专用 DoH 主上游和专用 DoT 备用上游。"
+
+msgid "Keeps the current China DNS and fallback (for example a corporate intranet resolver); only the shared settings are applied."
+msgstr "保留当前的中国 DNS 与备用上游（例如公司内网解析器），仅套用共享设置。"
+
+msgid "Invalid upstream entry: %s"
+msgstr "无效的上游条目：%s"
