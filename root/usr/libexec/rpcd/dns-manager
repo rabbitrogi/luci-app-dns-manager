@@ -7,6 +7,135 @@ count_lines() {
 	if [ -f "$1" ]; then wc -l < "$1"; else echo 0; fi
 }
 
+# Preset constants.  The dedicated Ali HTTPDNS hostname is user input: it is never
+# hardcoded here, only validated and substituted into these two upstream forms.
+PRESET_UNICOM="beijing-unicom"
+PRESET_MOBILE="beijing-mobile"
+PRESET_CUSTOM="custom-intranet"
+PRESET_PROXY="socks5://127.0.0.1:19053"
+PRESET_BOOTSTRAP="223.5.5.5"
+
+# Exact validation of a dedicated hostname: a bare multi-label hostname, no scheme,
+# port, path or spaces, not an IP literal.  Errors never quote the value back.
+preset_check_host() {
+	local host="$1" rest label
+	case "$host" in
+		'') printf 'Error: this preset needs a dedicated Ali HTTPDNS hostname\n'; return 1 ;;
+		*[!A-Za-z0-9.-]*) printf 'Error: the hostname may only contain letters, digits, dots and hyphens\n'; return 1 ;;
+		.*) printf 'Error: the hostname must not start with a dot\n'; return 1 ;;
+		*.|*..*) printf 'Error: the hostname must not end or contain an empty label\n'; return 1 ;;
+	esac
+	dm_valid_ipv4 "$host" && { printf 'Error: enter a hostname, not an IP address\n'; return 1; }
+	case "$host" in
+		*.*) ;;
+		*) printf 'Error: the hostname needs at least two labels, e.g. your-host.example.com\n'; return 1 ;;
+	esac
+	[ "${#host}" -le 253 ] || { printf 'Error: the hostname is longer than 253 characters\n'; return 1; }
+	rest="$host"
+	while [ -n "$rest" ]; do
+		label="${rest%%.*}"
+		if [ "$label" = "$rest" ]; then rest=""; else rest="${rest#*.}"; fi
+		case "$label" in
+			-*|*-|'') printf 'Error: hyphens are only allowed inside a hostname label\n'; return 1 ;;
+		esac
+		[ "${#label}" -le 63 ] || { printf 'Error: a hostname label is longer than 63 characters\n'; return 1; }
+	done
+	return 0
+}
+
+# Every write goes through one uci batch, so a rejected line stages nothing and a
+# failed validation never leaves a half-applied preset behind.
+preset_batch() {
+	if [ "$1" != "$PRESET_CUSTOM" ]; then
+		case "$1" in
+			"$PRESET_UNICOM")
+				printf "set dnssplitter-ng.main.china_dns='tls://%s:853'\n" "$2"
+				printf "set dnssplitter-ng.main.china_dns_fallback='https://%s/dns-query'\n" "$2"
+				;;
+			"$PRESET_MOBILE")
+				printf "set dnssplitter-ng.main.china_dns='https://%s/dns-query'\n" "$2"
+				printf "set dnssplitter-ng.main.china_dns_fallback='tls://%s:853'\n" "$2"
+				;;
+		esac
+		# Hostname upstreams must never resolve through the system resolver.
+		printf "set dnssplitter-ng.main.upstream_bootstrap='%s'\n" "$PRESET_BOOTSTRAP"
+	fi
+	printf "set dnssplitter-ng.main.direct_enabled='1'\n"
+	printf "set dnssplitter-ng.main.dot_enabled='1'\n"
+	printf "set dnssplitter-ng.main.foreign_dns_fallback='tcp://127.0.0.1:9054'\n"
+	printf "set dnssplitter-ng.main.direct_update_interval='24'\n"
+	printf "set dnssplitter-ng.main.dot_update_interval='24'\n"
+	printf "set dns-manager.main.dnscrypt_proxy='%s'\n" "$PRESET_PROXY"
+	# Both field names: 'preset' is this app's own option, 'dns_failover_profile'
+	# is the name the customization layer's uci-defaults writes, so the two
+	# stay in step whichever applied last.
+	printf "set dns-manager.main.preset='%s'\n" "$1"
+	printf "set dns-manager.main.dns_failover_profile='%s'\n" "$1"
+}
+
+# Validates, writes one uci batch, commits, reloads the engine and runs setup.
+# Prints "OK <detail>" or "FAIL <detail>" for preset_reply to compose.
+preset_apply() {
+	local preset="$1" host="$2" code=0 reload_out="" setup_out="" check=""
+	if ! preset_batch "$preset" "$host" | uci batch >/dev/null; then
+		printf 'FAIL staging the preset failed; nothing was changed\n'
+		return
+	fi
+	uci commit dnssplitter-ng
+	uci commit dns-manager
+	# The engine has to answer with the new China DNS before setup points AdGuardHome
+	# at it (the same order as the mode switch in the view).
+	if [ "$DM_SPLIT_MODE" = dnssplitter-ng ] && dm_split_installed; then
+		reload_out=$(/usr/bin/dnssplitter-ng reload 2>&1)
+		if [ $? -eq 0 ] && dm_split_answers 15; then
+			reload_out="dnssplitter-ng reloaded"
+		else
+			code=1
+			reload_out="$(printf '%s\n' "${reload_out:-dnssplitter-ng reload failed}" | tail -n 1)"
+		fi
+	else
+		reload_out="dnssplitter-ng not reloaded (not installed or not the active mode)"
+	fi
+	setup_out=$(/usr/share/dns-manager/setup.sh all 2>&1)
+	scode=$?
+	# setup.sh ends with the self-check, whose FAIL verdict also fails its exit
+	# code; only an actual step error (an "Error:" line) is an apply failure.  A
+	# syntactically valid host whose live checks fail must still report applied.
+	setup_err=$(printf '%s\n' "$setup_out" | grep -c '^Error:')
+	if [ "$scode" -ne 0 ] && [ "${setup_err:-0}" -gt 0 ]; then
+		code=1
+		setup_out=$(printf '%s\n' "$setup_out" | grep '^Error:' | tail -n 1)
+	fi
+	check=$(printf '%s\n' "$setup_out" | grep -E '^ok=[0-9]+ ' | tail -n 1)
+	if [ "$code" = 0 ]; then
+		printf 'OK %s%s\n' "$reload_out" "${check:+ | $check}"
+	else
+		printf 'FAIL %s%s\n' "$reload_out" "${check:+ | ${setup_out#Error: }}"
+	fi
+}
+
+# $1: code, $2: preset, $3: host to redact, $4: result line from preset_apply or
+# the validation error.  The dedicated host must never reach the JSON reply.
+preset_reply() {
+	local code="$1" preset="$2" host="$3" msg="$4" pat=""
+	[ -n "$host" ] && pat=$(printf '%s' "$host" | sed 's/\./\\./g')
+	[ -n "$pat" ] && msg=$(printf '%s' "$msg" | sed "s/$pat/[redacted]/g")
+	if [ "$code" = 0 ]; then
+		msg="preset '$preset' applied | ${msg#OK }"
+	else
+		case "$msg" in
+			Error:*) ;;
+			'') msg="Error: the preset was not applied; nothing was changed" ;;
+			*) msg="Error: ${msg#FAIL }" ;;
+		esac
+	fi
+	json_init
+	json_add_int code "$code"
+	json_add_string stdout "$msg"
+	json_dump
+}
+
+
 check_brief() {
 	local cache="$DM_RUN/check.cache" age=999
 	mkdir -p "$DM_RUN"
@@ -66,6 +195,10 @@ case "$1" in
 		json_close_object
 		json_add_object "setup"
 		json_close_object
+		json_add_object "apply_preset"
+			json_add_string "preset"
+			json_add_string "host"
+		json_close_object
 		json_dump
 		;;
 
@@ -75,6 +208,9 @@ case "$1" in
 				dm_config
 				json_init
 				json_add_string split_mode "$DM_SPLIT_MODE"
+				# The preset name only: the dedicated host stays in dnssplitter-ng's own
+				# options and is never reported through this API.
+				json_add_string preset "$(uci -q get dns-manager.main.preset)"
 				if dm_running dnscrypt-proxy; then json_add_boolean dnp 1; else json_add_boolean dnp 0; fi
 				if dm_running adguardhome; then json_add_boolean agh 1; else json_add_boolean agh 0; fi
 				if [ -f /usr/share/luci/menu.d/luci-app-dnssplitter-ng.json ]; then json_add_boolean has_dnssplitter_luci 1; else json_add_boolean has_dnssplitter_luci 0; fi
@@ -242,6 +378,34 @@ case "$1" in
 				json_add_int code "$code"
 				json_add_string stdout "$output"
 				json_dump
+				;;
+
+			apply_preset)
+				preset="" host=""
+				json_load "$(cat)" 2>/dev/null
+				json_get_var preset "preset"
+				json_get_var host "host"
+				dm_config
+				code=0
+				msg=""
+				case "$preset" in
+					"$PRESET_UNICOM"|"$PRESET_MOBILE"|"$PRESET_CUSTOM") ;;
+					*) code=1; msg="Error: unknown preset (expected beijing-unicom, beijing-mobile or custom-intranet)" ;;
+				esac
+				# Validate everything before the first write: an invalid or missing
+				# dedicated host must change nothing at all.  The custom-intranet
+				# preset keeps the existing China DNS and needs no host.
+				if [ "$code" = 0 ] && [ "$preset" != "$PRESET_CUSTOM" ]; then
+					msg=$(preset_check_host "$host") || code=1
+				fi
+				if [ "$code" = 0 ]; then
+					# The lock keeps a double click or a concurrent evaluator from
+					# interleaving with the batch, the reload and the setup.
+					msg=$(dm_lock_run preset preset_apply "$preset" "$host")
+					code=$?
+					[ "$code" = 75 ] && { code=1; msg="another dns-manager operation is running; try again in a moment"; }
+				fi
+				preset_reply "$code" "$preset" "$host" "$msg"
 				;;
 		esac
 		;;
